@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="MT Stock">
+<meta name="theme-color" content="#14213d">
+<title>Mohammed Taqi Stock Management System</title>
+<link rel="manifest" href="manifest.json"><link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head><body>
+<header>
+  <div class="brand">Mohammed Taqi <span>Stock Management System</span></div>
+  <button id="avatar" aria-label="Profile menu">MT</button>
+  <div id="menu" hidden><strong>Mohammed Taqi</strong><button data-act="pin">Set or change PIN</button><button data-act="logout">Log out</button></div>
+</header>
+<nav>
+  <a href="#register">▦ Register</a><a href="#dashboard">◫ Dashboard</a><a href="#daily">◷ Daily</a><a href="#monthly">▤ Monthly</a><a href="#annual">▣ Annual</a><a href="#history">⌕ History</a><a href="#notes">✎ My Notes</a><a href="#backup">⛁ Backup</a>
+</nav>
+<div id="status" role="status"></div>
+<main id="view"></main>
+<div id="lock" hidden><form><div class="seal">MT</div><h2>Mohammed Taqi</h2><input id="lockpin" type="password" inputmode="numeric" placeholder="PIN" autocomplete="off"><button class="primary">Log in</button><p id="lockmsg"></p></form></div>
+<script src="core.js"></script><script src="export.js"></script><script src="app.js"></script>
+</body></html>
