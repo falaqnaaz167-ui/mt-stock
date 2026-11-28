@@ -1,0 +1,2 @@
+{"name":"MT STOCK","short_name":"MT STOCK","description":"Offline stock management register","start_url":"./index.html","scope":"./","display":"standalone","background_color":"#f4ecdd","theme_color":"#4a2f1d",
+"icons":[{"src":"icons/icon-192.png","sizes":"192x192","type":"image/png","purpose":"any"},{"src":"icons/icon-512.png","sizes":"512x512","type":"image/png","purpose":"any maskable"}]}

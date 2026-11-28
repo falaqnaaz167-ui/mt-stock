@@ -1,464 +1,715 @@
+/* MT STOCK – user interface */
 (function () {
-const { QUALITIES: Q, parseQty, num, fmt, isDate, ledger, summary, emptyState, checkBackup, saveEntry, deleteEntry, hasData } = Core;
-const $ = s => document.querySelector(s), view = $('#view');
-const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const pad = n => String(n).padStart(2, '0');
-const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
-const dmy = d => d.split('-').reverse().join('/');
-const monthEnd = m => `${m}-${pad(new Date(+m.slice(0, 4), +m.slice(5, 7), 0).getDate())}`;
-let state, db;
-const ui = { regMonth: today().slice(0, 7), regAll: false, regFind: '', day: today(), month: today().slice(0, 7), year: +today().slice(0, 4), hq: '', hfrom: '', hto: '', note: null, noteOpen: false, nfind: '', sfind: '', ssel: '', entryDate: today(), entryQ: '', flash: '', qfrom: '', qto: '', qfind: '', stockView: 'table' };
-try { if (localStorage.getItem('mt-view') === 'cards') ui.stockView = 'cards'; } catch (e) { }
-const viewSwitch = on => wide.matches ? '' : `<div class="tabs">${[['table', 'Master Table'], ['cards', 'Quality Cards']].map(([k, t]) => `<button data-view="${k}" class="${k === on ? 'on' : ''}" aria-pressed="${k === on}">${t}</button>`).join('')}</div>`;
-const wide = window.matchMedia('(min-width: 1000px)');
-const remarkOf = (d, q) => ((state.entries[d] || {})[q] || {}).r || '';
+  'use strict';
+  const C = Core, F = C.fmt;
+  let S = null, L = null;           // data + ledger
+  const ui = { regMonth: null, stockSearch: '', entrySearch: '', entryLimit: 50, tab: 'daily', date: C.localISO(), month: C.localISO().slice(0, 7), year: +C.localISO().slice(0, 4), repQ: '', qFrom: '', qTo: '', qSearch: '', trashSearch: '', noteSearch: '', lastDate: null };
+  const channel = 'BroadcastChannel' in window ? new BroadcastChannel('mtstock') : null;
+  const $ = (s, el = document) => el.querySelector(s), $$ = (s, el = document) => [...el.querySelectorAll(s)];
+  const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const mq = window.matchMedia('(max-width: 800px), (max-height: 500px) and (pointer: coarse)');
 
-/* ---------- database (IndexedDB) ---------- */
-const req = r => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
-async function openDb() {
-  const r = indexedDB.open('mt-stock', 1);
-  r.onupgradeneeded = () => r.result.createObjectStore('data');
-  db = await req(r);
-  const saved = await req(db.transaction('data').objectStore('data').get('state'));
-  state = saved || emptyState();
-}
-function status(msg) { $('#status').textContent = msg || ''; }
-function save() {
-  const fail = e => status('NOT SAVED: ' + ((e && e.message) || 'storage error') + '. Export a backup now.');
-  return new Promise(done => {
-    try {
-      const t = db.transaction('data', 'readwrite');
-      t.objectStore('data').put(state, 'state');
-      t.oncomplete = () => done(true);
-      t.onabort = () => { fail(t.error); done(false); };
-    } catch (e) { fail(e); done(false); }
-  });
-}
-
-/* ---------- files ---------- */
-async function deliver(bytes, name, type) {
-  const file = new File([bytes], name, { type });
-  if (/iPhone|iPad/.test(navigator.userAgent) && navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file] }); return true; } catch (e) { if (e.name === 'AbortError') return false; }
-  }
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(file); a.download = name; document.body.append(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-  return true;
-}
-let current = () => [], currentName = 'report';
-const exportBar = () => '<button data-act="xlsx">Export Excel</button><button data-act="pdf">Export PDF</button>';
-
-/* ---------- report builders (used for screen and export) ---------- */
-function periodReport(title, from, to, subtitle) {
-  const s = summary(state, from, to);
-  const rows = Q.map(q => { const p = s.per[q.id]; return [q.label, num(p.opening), num(p.i), num(p.o), num(p.closing)]; });
-  rows.push(['TOTAL', num(s.all.opening), num(s.all.i), num(s.all.o), num(s.all.closing)]);
-  return { title, subtitle, head: ['Quality', 'Opening', 'IN', 'OUT', 'Remaining'], rows };
-}
-function registerReport(from, to, title) {
-  const rows = ledger(state).filter(r => (!from || r.date >= from) && (!to || r.date <= to));
-  const s = summary(state, from, to);
-  const head = ['Date'], first = ['Opening'], last = ['TOTAL'], body = rows.map(r => [dmy(r.date)]);
-  for (const q of Q) {
-    head.push(q.label + ' IN', q.label + ' OUT', q.label + ' BAL');
-    first.push('', '', num(s.per[q.id].opening));
-    rows.forEach((r, n) => { const c = r.cells[q.id]; body[n].push(num(c.i), num(c.o), num(c.bal)); });
-    last.push(num(s.per[q.id].i), num(s.per[q.id].o), num(s.per[q.id].closing));
-  }
-  head.push('ALL IN', 'ALL OUT', 'ALL BAL'); first.push('', '', num(s.all.opening));
-  let bal = s.all.opening;
-  rows.forEach((r, n) => { let i = 0, o = 0; for (const q of Q) { i += r.cells[q.id].i; o += r.cells[q.id].o; } bal += i - o; body[n].push(num(i), num(o), num(bal)); });
-  last.push(num(s.all.i), num(s.all.o), num(s.all.closing));
-  return { title, sheet: 'Stock register', subtitle: 'Mohammed Taqi Stock Management System', head, rows: [first, ...body, last], group: 3 };
-}
-function movementReport(qid, from, to) {
-  const rows = [];
-  for (const r of ledger(state)) {
-    if ((from && r.date < from) || (to && r.date > to)) continue;
-    for (const q of Q) { const c = r.cells[q.id]; const rem = remarkOf(r.date, q.id); if ((!qid || q.id === qid) && (c.i || c.o || rem)) rows.push([dmy(r.date), q.label, num(c.opening), num(c.i), num(c.o), num(c.bal), rem]); }
-  }
-  return { title: qid ? 'History: ' + Q.find(q => q.id === qid).label : 'Stock movement history', sheet: 'History', subtitle: `${from ? dmy(from) : 'Beginning'} to ${to ? dmy(to) : 'latest'}`, head: ['Date', 'Quality', 'Opening', 'IN', 'OUT', 'Balance', 'Remarks'], rows, keep: 2 };
-}
-function tableHtml(r) {
-  const cls = i => ['Opening', 'Remarks'].includes(r.head[i]) ? 'opt' : '';
-  const cell = (v, i) => typeof v === 'number' ? `<td class="${cls(i)} ${v < 0 ? 'neg' : ''}">${v.toLocaleString('en-IN', { maximumFractionDigits: 3 })}</td>` : `<td class="${cls(i)}">${esc(v)}</td>`;
-  return `<div class="wrap report"><table><thead><tr>${r.head.map((h, i) => `<th class="${cls(i)}">${esc(h)}</th>`).join('')}</tr></thead><tbody>${r.rows.map(row => `<tr class="${row[0] === 'TOTAL' ? 'total' : ''}">${row.map(cell).join('')}</tr>`).join('') || `<tr><td colspan="${r.head.length}">No entries for this selection.</td></tr>`}</tbody></table></div>`;
-}
-
-/* ---------- master register ---------- */
-const range = () => ui.regAll ? ['', ''] : [ui.regMonth + '-01', monthEnd(ui.regMonth)];
-const shownQ = () => { const f = ui.regFind.trim().toLowerCase(); return f ? Q.filter(q => q.label.toLowerCase().includes(f)) : Q; };
-function register() {
-  if (!wide.matches && ui.stockView === 'cards') return stockCards();
-  const main = '<button class="primary" data-act="add">+ ADD NEW DATE</button><button class="primary" data-act="totals">CALCULATE ALL TOTALS</button>';
-  const tools = `<label>Month <input type="month" id="rm" value="${ui.regMonth}"></label><label><input type="checkbox" id="ra" ${ui.regAll ? 'checked' : ''}> All history</label>
-  <input id="rf" placeholder="Search quality" value="${esc(ui.regFind)}"><button data-act="opening">Opening stock</button>${exportBar()}`;
-  view.innerHTML = `<h1>Stock Register</h1>${viewSwitch('table')}` + (wide.matches
-    ? `<div class="bar">${main}${tools}</div><div id="grid"></div>`
-    : `<div class="two mainbtns">${main}</div><div id="grid"></div><details><summary>Month, search, opening stock and export</summary><div class="bar">${tools}</div></details>`) + '<div id="totals" class="cards" style="margin-top:12px"></div>';
-  $('#rm').onchange = e => { if (e.target.value) { ui.regMonth = e.target.value; ui.regAll = false; register(); } };
-  $('#ra').onchange = e => { ui.regAll = e.target.checked; register(); };
-  $('#rf').oninput = e => { ui.regFind = e.target.value; grid(); };
-  currentName = 'stock-register-' + (ui.regAll ? 'complete' : ui.regMonth);
-  current = () => [registerReport(...range(), 'Stock Register - ' + (ui.regAll ? 'Complete history' : ui.regMonth))];
-  grid();
-}
-function grid() {
-  const [from, to] = range(), qs = shownQ();
-  const rows = ledger(state).filter(r => (!from || r.date >= from) && (!to || r.date <= to));
-  const inp = (d, q, k, v) => `<td class="e"><input inputmode="decimal" autocomplete="off" aria-label="${esc(q.label)} ${k === 'i' ? 'IN' : 'OUT'} ${dmy(d)}" data-d="${d}" data-q="${q.id}" data-k="${k}" title="${esc(remarkOf(d, q.id))}" value="${v ? num(v) : ''}"></td>`;
-  $('#grid').innerHTML = `<div class="wrap"><table id="master"><thead><tr><th rowspan="2">Date</th>${qs.map(q => `<th colspan="3" class="g"><span class="qn">${q.label}</span></th>`).join('')}<th colspan="3">GRAND TOTAL (all 28)</th></tr>
-  <tr>${qs.map(() => '<th>IN</th><th>OUT</th><th class="g">BALANCE</th>').join('')}<th>IN</th><th>OUT</th><th>BALANCE</th></tr></thead><tbody>
-  <tr class="opening"><td>Opening</td>${qs.map(q => `<td></td><td></td><td class="g" id="op-${q.id}"></td>`).join('')}<td></td><td></td><td id="op-all"></td></tr>
-  ${rows.map(r => `<tr><td>${wide.matches ? `<input type="date" value="${r.date}" data-date="${r.date}" aria-label="Entry date">` : `<span class="d">${dmy(r.date).slice(0, 6) + r.date.slice(2, 4)}</span>`}<button class="danger" data-del="${r.date}" aria-label="Delete ${dmy(r.date)}">✕</button></td>${qs.map(q => inp(r.date, q, 'i', r.cells[q.id].i) + inp(r.date, q, 'o', r.cells[q.id].o) + `<td class="bal g" id="b-${r.date}-${q.id}"></td>`).join('')}<td id="ai-${r.date}"></td><td id="ao-${r.date}"></td><td class="bal" id="ab-${r.date}"></td></tr>`).join('')}
-  </tbody><tfoot><tr><td>TOTAL</td>${qs.map(q => `<td id="ti-${q.id}"></td><td id="to-${q.id}"></td><td class="g" id="tb-${q.id}"></td>`).join('')}<td id="ti-all"></td><td id="to-all"></td><td id="tb-all"></td></tr></tfoot></table></div>
-  ${rows.length ? '' : '<p>No dates in this period. Press ADD NEW DATE to start.</p>'}`;
-  refresh();
-}
-/* Updates computed cells only, so typing focus is never lost. */
-function refresh() {
-  const [from, to] = range(), s = summary(state, from, to);
-  const put = (id, v) => { const el = document.getElementById(id); if (el) { el.textContent = fmt(v); el.classList.toggle('neg', v < 0); } };
-  let running = s.all.opening;
-  for (const r of ledger(state)) {
-    if ((from && r.date < from) || (to && r.date > to)) continue;
-    let i = 0, o = 0;
-    for (const q of Q) { const c = r.cells[q.id]; i += c.i; o += c.o; put(`b-${r.date}-${q.id}`, c.bal); }
-    running += i - o; put('ai-' + r.date, i); put('ao-' + r.date, o); put('ab-' + r.date, running);
-  }
-  for (const q of Q) { const p = s.per[q.id]; put('op-' + q.id, p.opening); put('ti-' + q.id, p.i); put('to-' + q.id, p.o); put('tb-' + q.id, p.closing); }
-  put('op-all', s.all.opening); put('ti-all', s.all.i); put('to-all', s.all.o); put('tb-all', s.all.closing);
-  $('#totals').innerHTML = card('Total IN (shown period)', s.all.i) + card('Total OUT (shown period)', s.all.o) + card('Remaining stock (end of period)', s.all.closing);
-  const neg = new Set(); for (const r of ledger(state)) for (const q of Q) if (r.cells[q.id].bal < 0) neg.add(q.label);
-  status(neg.size ? 'Check entries: balance goes below zero for ' + [...neg].join(', ') + '.' : '');
-}
-const card = (t, v) => `<div class="card">${t}<b class="${v < 0 ? 'neg' : ''}${fmt(v).length > 10 ? ' long' : ''}">${fmt(v)}</b></div>`;
-
-view.addEventListener('input', e => {
-  const t = e.target; if (!t.dataset.q || !t.dataset.k) return;
-  const v = parseQty(t.value);
-  t.classList.toggle('bad', v === null);
-  if (v === null) { status('Not saved: enter a positive number with up to 3 decimals.'); return; }
-  const day = state.entries[t.dataset.d], cell = day[t.dataset.q] || (day[t.dataset.q] = {});
-  cell[t.dataset.k] = v; save(); refresh();
-});
-view.addEventListener('focusout', e => { const t = e.target; if (t.classList && t.classList.contains('bad')) { const v = (state.entries[t.dataset.d][t.dataset.q] || {})[t.dataset.k]; t.value = v ? num(v) : ''; t.classList.remove('bad'); refresh(); } });
-view.addEventListener('keydown', e => {
-  const t = e.target; if (!t.dataset.k) return;
-  const move = { ArrowUp: [-1, 0], ArrowDown: [1, 0], Enter: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key]; if (!move) return;
-  if (e.key === 'ArrowLeft' && !(t.selectionStart === 0 && t.selectionEnd === 0) && !(t.selectionStart === 0 && t.selectionEnd === t.value.length)) return;
-  if (e.key === 'ArrowRight' && t.selectionEnd !== t.value.length) return;
-  e.preventDefault();
-  const grid = [...document.querySelectorAll('#master tbody tr')].map(tr => [...tr.querySelectorAll('input[data-k]')]).filter(a => a.length);
-  const y = grid.findIndex(a => a.includes(t)), x = grid[y].indexOf(t), n = grid[y + move[0]] && grid[y + move[0]][x + move[1]];
-  if (n) { n.focus(); n.select(); }
-});
-view.addEventListener('change', e => {
-  const t = e.target, old = t.dataset.date; if (!old || t.value === old) return;
-  if (!isDate(t.value)) { t.value = old; return; }
-  if (state.entries[t.value]) { alert(dmy(t.value) + ' already has a row. Edit that row instead.'); t.value = old; return; }
-  if (!confirm(`Move entry from ${dmy(old)} to ${dmy(t.value)}? Balances will be recalculated.`)) { t.value = old; return; }
-  state.entries[t.value] = state.entries[old]; delete state.entries[old]; save();
-  ui.regMonth = t.value.slice(0, 7); register();
-});
-function addDate() {
-  dialog('Add new date', `<input type="date" name="d" value="${today()}" required>`, f => {
-    const d = f.get('d'); if (!isDate(d)) return 'Choose a valid date.';
-    if (!state.entries[d]) { state.entries[d] = {}; save(); }
-    ui.regMonth = d.slice(0, 7); ui.regFind = ''; register();
-    const el = document.querySelector(`input[data-d="${d}"]`); if (el) { el.scrollIntoView({ block: 'center', inline: 'nearest' }); el.focus(); }
-  });
-}
-function openingStock() {
-  dialog('Opening stock (before your first entry)', `<div style="max-height:50vh;overflow:auto">${Q.map(q => `<label style="display:flex;justify-content:space-between;gap:12px;margin:5px 0">${q.label}<input name="${q.id}" inputmode="decimal" value="${state.opening[q.id] ? num(state.opening[q.id]) : ''}" style="width:150px"></label>`).join('')}</div>`, f => {
-    const o = {};
-    for (const q of Q) { const v = parseQty(f.get(q.id)); if (v === null) return 'Invalid number for ' + q.label; o[q.id] = v; }
-    state.opening = o; save(); register();
-  });
-}
-function dialog(title, body, onOk) {
-  const d = document.createElement('dialog');
-  d.innerHTML = `<form method="dialog"><h2 style="margin-top:0">${title}</h2>${body}<p class="neg" role="alert"></p><div class="bar"><button class="primary" value="ok">Save</button><button type="button">Cancel</button></div></form>`;
-  document.body.append(d);
-  d.querySelector('button[type=button]').onclick = () => d.close();
-  d.querySelector('form').onsubmit = e => { e.preventDefault(); const err = onOk(new FormData(e.target)); if (err) d.querySelector('[role=alert]').textContent = err; else d.close(); };
-  d.onclose = () => d.remove();
-  d.showModal();
-}
-
-/* ---------- dashboard & reports ---------- */
-function home() {
-  const t = today(), m = t.slice(0, 7), y = t.slice(0, 4);
-  const d = summary(state, t, t).all, mo = summary(state, m + '-01', monthEnd(m)).all, yr = summary(state, y + '-01-01', y + '-12-31').all;
-  view.innerHTML = `<p class="hello">${dmy(t)}</p><h1>Overview</h1><div class="cards four">${card('Total Available Stock', summary(state, '', '').all.closing)}${card("Today's Stock IN", d.i)}${card("Today's Stock OUT", d.o)}<div class="card">Total Stock Qualities<b>${Q.length}</b></div></div>
-  <div class="quick"><a class="btn primary" href="#entry">＋ Quick Add Stock</a><a class="btn" href="#register">▦ View Stock</a><a class="btn" href="#reports">▤ Reports</a><a class="btn" href="#notes">✎ My Notes</a></div>
-  <details><summary>Monthly and annual totals</summary><div class="cards">${card('Monthly Total IN', mo.i)}${card('Monthly Total OUT', mo.o)}${card('Annual Total IN', yr.i)}${card('Annual Total OUT', yr.o)}</div></details>`;
-}
-
-/* ---------- phone / tablet: one card per quality ---------- */
-function movements(qid) {
-  return ledger(state).filter(r => hasData((state.entries[r.date] || {})[qid])).map(r => ({ date: r.date, ...r.cells[qid], r: remarkOf(r.date, qid) }));
-}
-function stockCards() {
-  view.innerHTML = `<h1>Stock Register</h1>${viewSwitch('cards')}<div class="finder"><input id="sfind" type="search" placeholder="Search quality" value="${esc(ui.sfind)}" aria-label="Search quality"><select id="ssel" aria-label="Quality selector"><option value="">All 28 qualities</option>${Q.map(q => `<option value="${q.id}" ${ui.ssel === q.id ? 'selected' : ''}>${q.label}</option>`).join('')}</select></div><div id="qcards" class="qcards"></div>
-  <details><summary>More: opening stock and full register export</summary><div class="bar"><button data-act="opening">Opening stock</button><button data-act="xlsx">Export Excel</button><button data-act="pdf">Export PDF</button></div></details>`;
-  const draw = () => {
-    const all = summary(state, '', '').per, f = ui.sfind.trim().toLowerCase();
-    $('#qcards').innerHTML = Q.filter(q => (!ui.ssel || q.id === ui.ssel) && q.label.toLowerCase().includes(f)).map(q => {
-      const l = movements(q.id).pop(), bal = all[q.id].closing;
-      return `<article class="qcard"><a class="qhead" href="#q/${q.id}"><h2>${q.label}</h2><span>${l ? 'Last entry ' + dmy(l.date) : 'No entries yet'} ›</span></a>
-      <dl><div><dt>IN</dt><dd>${fmt(l ? l.i : 0)}</dd></div><div><dt>OUT</dt><dd>${fmt(l ? l.o : 0)}</dd></div><div><dt>BALANCE</dt><dd class="${bal < 0 ? 'neg' : ''}">${fmt(bal)}</dd></div></dl>
-      <div class="two"><a class="btn" href="#q/${q.id}">View History</a><a class="btn primary" href="#entry/${q.id}">Add Entry</a></div></article>`;
-    }).join('') || '<p>No quality matches your search.</p>';
+  const ICON = {
+    home: 'M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10', stock: 'M3 4h18v16H3zM3 10h18M3 15h18M9 4v16', add: 'M12 5v14M5 12h14',
+    reports: 'M4 20V10M10 20V4M16 20v-7M3 20h18', notes: 'M6 3h9l4 4v14H6zM9 11h7M9 15h7', trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
+    edit: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4', back: 'M15 5l-7 7 7 7'
   };
-  $('#sfind').oninput = e => { ui.sfind = e.target.value; ui.ssel = ''; $('#ssel').value = ''; draw(); };
-  $('#ssel').onchange = e => { ui.ssel = e.target.value; ui.sfind = ''; $('#sfind').value = ''; draw(); };
-  currentName = 'stock-register-complete'; current = () => [registerReport('', '', 'Stock Register - Complete history')];
-  draw();
-}
+  const icon = n => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[n]}"/></svg>`;
 
-/* ---------- quick entry (new and edit) ---------- */
-function entryPage(qid, editDate) {
-  const editing = !!(editDate && Q.some(q => q.id === qid) && hasData((state.entries[editDate] || {})[qid]));
-  const old = editing ? state.entries[editDate][qid] : {};
-  const selQ = Q.some(q => q.id === qid) ? qid : ui.entryQ, date = editing ? editDate : ui.entryDate;
-  const val = v => v ? num(v) : '';
-  view.innerHTML = `<form id="qe" class="form" novalidate><h1>${editing ? 'Edit Entry' : 'Quick Entry'}</h1>
-  <label>Date<input type="date" id="ed" value="${date}" required></label>
-  <label>Quality<select id="eq" ${editing ? 'disabled' : ''}><option value="">Select quality</option>${Q.map(q => `<option value="${q.id}" ${selQ === q.id ? 'selected' : ''}>${q.label}</option>`).join('')}</select></label>
-  <div id="exists" class="notice" hidden><p id="exmsg"></p><label class="radio"><input type="radio" name="mode" value="add" checked> Add these amounts to it</label><label class="radio"><input type="radio" name="mode" value="replace"> Replace it with these amounts</label></div>
-  <div class="two"><label>Stock IN<input id="ei" inputmode="decimal" autocomplete="off" placeholder="0" value="${val(old.i)}"></label><label>Stock OUT<input id="eo" inputmode="decimal" autocomplete="off" placeholder="0" value="${val(old.o)}"></label></div>
-  <div class="balance"><div>Current Balance<b id="cur">—</b></div><div>After saving<b id="after">—</b></div></div>
-  <label>Remarks (optional)<textarea id="er" rows="2" maxlength="500">${esc(old.r || '')}</textarea></label>
-  <p id="eerr" class="err" role="alert"></p><div id="flash" class="ok" role="status">${esc(ui.flash)}</div>
-  <button class="primary big">SAVE ENTRY</button>${editing ? `<a class="btn big" href="#q/${qid}">Cancel</a>` : ''}</form>`;
-  ui.flash = '';
-  const read = () => ({ date: $('#ed').value, q: $('#eq').value, i: parseQty($('#ei').value), o: parseQty($('#eo').value), r: $('#er').value, mode: editing ? 'replace' : document.querySelector('[name=mode]:checked').value, from: editing ? editDate : undefined });
-  const trial = v => { const copy = { ...state, entries: JSON.parse(JSON.stringify(state.entries)) }; saveEntry(copy, v); return copy; };
-  const lowest = (s, q) => Math.min(0, ...ledger(s).map(r => r.cells[q].bal));
-  const preview = () => {
-    const v = read(), there = !editing && v.q && hasData((state.entries[v.date] || {})[v.q]);
-    $('#exists').hidden = !there;
-    if (there) { const c = state.entries[v.date][v.q]; $('#exmsg').textContent = `Already saved for this date: IN ${fmt(c.i || 0)}, OUT ${fmt(c.o || 0)}.`; }
-    $('#cur').textContent = v.q ? fmt(summary(state, '', '').per[v.q].closing) : '—';
-    let after = '—';
-    try { if (v.q) { const n = summary(trial(v), '', '').per[v.q].closing; after = fmt(n); $('#after').classList.toggle('neg', n < 0); } } catch (e) { }
-    $('#after').textContent = after;
-  };
-  $('#qe').oninput = $('#qe').onchange = () => { $('#eerr').textContent = ''; $('#flash').textContent = ''; preview(); };
-  $('#qe').onsubmit = e => {
-    e.preventDefault();
-    const v = read();
-    try {
-      if (!editing && !$('#ei').value.trim() && !$('#eo').value.trim() && !v.r.trim()) throw new Error('Enter Stock IN or Stock OUT.');
-      if (editing && !v.i && !v.o && !v.r.trim()) throw new Error('To remove this entry, use Delete in the quality history.');
-      const next = trial(v);
-      if (lowest(next, v.q) < lowest(state, v.q) && !confirm('This makes the balance go below zero on one or more dates. Save anyway?')) return;
-      state.entries = next.entries;
-    } catch (err) { $('#eerr').textContent = err.message; return; }
-    const label = Q.find(q => q.id === v.q).label, msg = `✓ Saved: ${label}, ${dmy(v.date)}. Balance now ${fmt(summary(state, '', '').per[v.q].closing)}.`;
-    save().then(ok => {
-      if (!ok) return;
-      ui.entryDate = v.date; ui.entryQ = v.q; ui.flash = msg;
-      if (editing) location.hash = '#q/' + v.q; else { entryPage(v.q); $('#flash').scrollIntoView({ block: 'center' }); }
+  /* ---------- helpers ---------- */
+  const qById = id => S.qualities.find(q => q.id === id);
+  /* The list contains "Bc" twice: a small list-position tag tells identical names apart. */
+  const dupTag = q => S.qualities.filter(x => x.name === q.name).length > 1 ? '#' + q.order : '';
+  const qLabel = q => q.name + (dupTag(q) ? ' ' + dupTag(q) : '');
+  const qHtml = q => esc(q.name) + (dupTag(q) ? ` <span class="tag" title="Position ${q.order} in the quality list">${dupTag(q)}</span>` : '');
+  const num = v => v ? F(v) : '<span class="dash">–</span>';
+  const bal = v => `<span class="${v < 0 ? 'neg' : ''}">${F(v)}</span>`;
+  const qOptions = (sel, first) => `<option value="">${first}</option>` + S.qualities.map(q => `<option value="${q.id}"${q.id === sel ? ' selected' : ''}>${esc(qLabel(q))}</option>`).join('');
+  const stamp = t => { if (!t) return '–'; const d = new Date(t); return C.showDate(C.localISO(d)) + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); };
+  const monthName = m => new Date(+m.slice(0, 4), +m.slice(5, 7) - 1, 1).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+  const hasStock = qid => L.get(qid).rows.length > 0 || L.get(qid).start !== 0;
+  const fileStamp = () => { const d = new Date(); return C.localISO(d) + '_' + String(d.getHours()).padStart(2, '0') + String(d.getMinutes()).padStart(2, '0'); };
+
+  /* ---------- feedback ---------- */
+  let toastTimer;
+  function toast(msg, action, fn, ms) {
+    const t = $('#toast');
+    t.innerHTML = `<span>${esc(msg)}</span>${action ? `<button class="btn small light" id="toastBtn">${esc(action)}</button>` : ''}<button class="x" aria-label="Dismiss">×</button>`;
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.hidden = true; }, ms || (action ? 20000 : 4000));
+    $('.x', t).onclick = () => { t.hidden = true; };
+    if (action) $('#toastBtn').onclick = () => { t.hidden = true; fn(); };
+  }
+  function dialog({ title, body = '', ok = 'OK', cancel = 'Cancel', danger = false, validate }) {
+    return new Promise(res => {
+      const d = document.createElement('dialog');
+      d.innerHTML = `<form method="dialog" novalidate><h2>${esc(title)}</h2><div class="dbody">${body}</div><p class="error" role="alert"></p><div class="actions">${cancel ? `<button type="button" class="btn light" data-c>${esc(cancel)}</button>` : ''}<button type="submit" class="btn ${danger ? 'danger' : ''}">${esc(ok)}</button></div></form>`;
+      document.body.appendChild(d);
+      const done = v => { d.close(); d.remove(); res(v); };
+      $('form', d).onsubmit = async e => {
+        e.preventDefault();
+        if (!validate) return done(true);
+        try { const v = await validate(d); done(v === undefined ? true : v); } catch (err) { $('.error', d).textContent = err.message; }
+      };
+      if (cancel) $('[data-c]', d).onclick = () => done(false);
+      d.addEventListener('cancel', e => { e.preventDefault(); done(false); });
+      d.showModal();
+      if (danger && cancel) $('[data-c]', d).focus();
     });
-  };
-  preview();
-}
-
-/* ---------- one quality ---------- */
-function qualityPage(qid) {
-  const q = Q.find(x => x.id === qid); if (!q) return stockCards();
-  const p = summary(state, '', '').per[qid];
-  view.innerHTML = `<a href="#register" class="back">‹ Stock Register</a><h1>${q.label} Stock</h1><div class="ok" role="status">${esc(ui.flash)}</div>
-  <div class="cards three">${card('TOTAL IN', p.i)}${card('TOTAL OUT', p.o)}${card('AVAILABLE BALANCE', p.closing)}</div><p class="muted">Opening stock: ${fmt(p.opening)}</p>
-  <a class="btn primary big" href="#entry/${qid}">＋ Add Entry</a><h2>Movement history</h2>
-  <div class="finder"><input id="qfind" type="search" placeholder="Search date or remarks" value="${esc(ui.qfind)}" aria-label="Search history"></div>
-  <div class="two"><label class="field">From<input type="date" id="qf" value="${ui.qfrom}"></label><label class="field">To<input type="date" id="qt" value="${ui.qto}"></label></div><button data-act="qclear">Clear filters</button><div id="qlist"></div><div class="bar" style="margin-top:12px">${exportBar()}</div>`;
-  ui.flash = '';
-  const draw = () => {
-    const f = ui.qfind.trim().toLowerCase();
-    const rows = movements(qid).filter(m => (!ui.qfrom || m.date >= ui.qfrom) && (!ui.qto || m.date <= ui.qto) && (dmy(m.date) + ' ' + m.r).toLowerCase().includes(f));
-    $('#qlist').innerHTML = rows.length ? `<table class="hist"><thead><tr><th>Date</th><th>IN</th><th>OUT</th><th>Balance</th></tr></thead>${rows.map(m => `<tbody><tr><td>${dmy(m.date)}</td><td>${fmt(m.i)}</td><td>${fmt(m.o)}</td><td class="bal ${m.bal < 0 ? 'neg' : ''}">${fmt(m.bal)}</td></tr><tr class="acts"><td colspan="4"><span>${esc(m.r)}</span><a class="btn" href="#entry/${qid}/${m.date}">Edit</a><button class="danger" data-rm="${m.date}" data-rmq="${qid}">Delete</button></td></tr></tbody>`).join('')}</table>` : '<p>No entries for this selection.</p>';
-    current = () => { const r = movementReport(qid, ui.qfrom, ui.qto); if (f) { const keep = new Set(rows.map(m => dmy(m.date))); r.rows = r.rows.filter(x => keep.has(x[0])); } return [r]; };
-    currentName = 'history-' + q.label.replace(/\W+/g, '-');
-  };
-  $('#qfind').oninput = e => { ui.qfind = e.target.value; draw(); };
-  $('#qf').onchange = $('#qt').onchange = () => { ui.qfrom = $('#qf').value; ui.qto = $('#qt').value; draw(); };
-  draw();
-}
-
-/* ---------- reports ---------- */
-const tabs = on => `<div class="tabs">${[['daily', 'Daily'], ['monthly', 'Monthly'], ['annual', 'Annual']].map(([k, t]) => `<a href="#${k}" class="${k === on ? 'on' : ''}">${t} Report</a>`).join('')}</div>`;
-function reports() {
-  view.innerHTML = `<h1>Reports</h1><div class="menu"><a href="#daily"><b>DAILY REPORT</b>IN, OUT and quality-wise balance ›</a><a href="#monthly"><b>MONTHLY REPORT</b>Monthly movement and remaining balance ›</a><a href="#annual"><b>ANNUAL REPORT</b>Annual summary and previous years ›</a><a href="#history"><b>SEARCH &amp; HISTORY</b>All movements by quality or date ›</a></div>`;
-}
-
-function daily() {
-  const d = ui.day, a = periodReport('Daily Report ' + dmy(d), d, d, 'Quality-wise stock on ' + dmy(d));
-  const mv = movementReport('', d, d); mv.title = 'Movements ' + dmy(d); mv.sheet = 'Movements';
-  const dt = summary(state, d, d).all;
-  view.innerHTML = `<h1>Daily Report</h1>${tabs('daily')}<div class="cards two-up">${card('Total IN', dt.i)}${card('Total OUT', dt.o)}</div><div class="bar"><label>Date <input type="date" id="pick" value="${d}"></label>${exportBar()}</div><h2>Quality-wise balance</h2>${tableHtml(a)}<h2>Movements on this date</h2>${tableHtml(mv)}`;
-  $('#pick').onchange = e => { if (isDate(e.target.value)) { ui.day = e.target.value; daily(); } };
-  current = () => [a, mv]; currentName = 'daily-' + d;
-}
-function monthly() {
-  const m = ui.month, a = periodReport('Monthly Report ' + m, m + '-01', monthEnd(m), 'Remaining = stock at end of ' + m);
-  const mv = movementReport('', m + '-01', monthEnd(m)); mv.title = 'Date-wise movement ' + m; mv.sheet = 'Date-wise';
-  view.innerHTML = `<h1>Monthly Report</h1>${tabs('monthly')}<div class="bar"><label>Month <input type="month" id="pick" value="${m}"></label>${exportBar()}</div>${tableHtml(a)}<h2>Date-wise movement</h2>${tableHtml(mv)}`;
-  $('#pick').onchange = e => { if (/^\d{4}-\d{2}$/.test(e.target.value)) { ui.month = e.target.value; monthly(); } };
-  current = () => [a, mv]; currentName = 'monthly-' + m;
-}
-function years() {
-  const s = new Set([+today().slice(0, 4), ui.year]);
-  const ds = Object.keys(state.entries).sort();
-  if (ds.length) for (let y = +ds[0].slice(0, 4); y <= +ds[ds.length - 1].slice(0, 4); y++) s.add(y);
-  const min = Math.min(...s) - 1; s.add(min);
-  return [...s].sort((a, b) => b - a);
-}
-function annual() {
-  const y = ui.year, from = y + '-01-01', to = y + '-12-31';
-  const a = periodReport('Annual Report ' + y, from, to, `Remaining = stock at end of ${y} (to date for the current year, including any entries dated in ${y})`);
-  const hist = { title: 'Year-by-year history', sheet: 'Year history', subtitle: 'All qualities', head: ['Year', 'Opening', 'IN', 'OUT', 'Remaining'], rows: years().filter(v => Object.keys(state.entries).some(d => d.startsWith(v + '-'))).map(v => { const s = summary(state, v + '-01-01', v + '-12-31').all; return [String(v), num(s.opening), num(s.i), num(s.o), num(s.closing)]; }) };
-  const months = { title: 'Month-by-month ' + y, sheet: 'Months', subtitle: 'All qualities', head: ['Month', 'Opening', 'IN', 'OUT', 'Remaining'], rows: Array.from({ length: 12 }, (_, n) => { const m = `${y}-${pad(n + 1)}`, s = summary(state, m + '-01', monthEnd(m)).all; return [m, num(s.opening), num(s.i), num(s.o), num(s.closing)]; }) };
-  view.innerHTML = `<h1>Annual Summary</h1>${tabs('annual')}<div class="bar"><label>Year <select id="pick">${years().map(v => `<option ${v === y ? 'selected' : ''}>${v}</option>`).join('')}</select></label>${exportBar()}<button data-act="stx">Complete statement (Excel)</button><button data-act="stp">Complete statement (PDF)</button></div>
-  <div class="cards">${(() => { const s = summary(state, from, to).all; return card('Annual IN', s.i) + card('Annual OUT', s.o) + card('Remaining stock', s.closing) + card('Available now (all entries)', summary(state, '', '').all.closing); })()}</div><h2>Quality-wise, ${y}</h2>${tableHtml(a)}<h2>Month by month</h2>${tableHtml(months)}<h2>Year history</h2>${tableHtml(hist)}`;
-  $('#pick').onchange = e => { ui.year = +e.target.value; annual(); };
-  current = () => [a]; currentName = 'annual-' + y;
-  annual.statement = () => [a, months, registerReport(from, to, 'Stock Register ' + y), hist];
-}
-function historyPage() {
-  view.innerHTML = `<h1>Search & History</h1><div class="bar"><label>Quality <select id="hq"><option value="">All qualities</option>${Q.map(q => `<option value="${q.id}" ${ui.hq === q.id ? 'selected' : ''}>${q.label}</option>`).join('')}</select></label>
-  <label>From <input type="date" id="hf" value="${ui.hfrom}"></label><label>To <input type="date" id="ht" value="${ui.hto}"></label><label>Month <input type="month" id="hm"></label><label>Year <select id="hy"><option value="">—</option>${years().map(v => `<option>${v}</option>`).join('')}</select></label><button data-act="clear">Show all</button>${exportBar()}</div><p>For a single date, set From and To to the same day.</p><div id="hres"></div>`;
-  const show = () => { const r = movementReport(ui.hq, ui.hfrom, ui.hto); $('#hres').innerHTML = tableHtml(r); current = () => [r]; currentName = 'history'; };
-  const dates = (a, b) => { ui.hfrom = a; ui.hto = b; $('#hf').value = a; $('#ht').value = b; show(); };
-  $('#hq').onchange = e => { ui.hq = e.target.value; show(); };
-  $('#hf').onchange = $('#ht').onchange = () => dates($('#hf').value, $('#ht').value);
-  $('#hm').onchange = e => { const m = e.target.value; if (m) dates(m + '-01', monthEnd(m)); };
-  $('#hy').onchange = e => { const y = e.target.value; if (y) dates(y + '-01-01', y + '-12-31'); };
-  show();
-}
-
-/* ---------- notes ---------- */
-const ALLOWED = ['H2', 'H3', 'P', 'DIV', 'BR', 'UL', 'OL', 'LI', 'B', 'STRONG', 'I', 'EM'];
-function cleanHtml(html) {
-  const src = new DOMParser().parseFromString(html, 'text/html').body;
-  const walk = node => [...node.childNodes].map(n => {
-    if (n.nodeType === 3) return esc(n.textContent);
-    if (n.nodeType !== 1 || ['SCRIPT', 'STYLE'].includes(n.tagName)) return '';
-    if (!ALLOWED.includes(n.tagName)) return walk(n);
-    const tag = n.tagName.toLowerCase(); return tag === 'br' ? '<br>' : `<${tag}>${walk(n)}</${tag}>`;
-  }).join('');
-  return walk(src);
-}
-const plain = h => new DOMParser().parseFromString(h.replace(/</g, ' <'), 'text/html').body.textContent;
-function notes() {
-  if (!state.notes.some(n => n.id === ui.note)) ui.note = state.notes.length ? [...state.notes].sort((a, b) => b.modified - a.modified)[0].id : null;
-  const n = state.notes.find(x => x.id === ui.note);
-  view.innerHTML = `<h1>My Notes</h1><div class="notes ${ui.noteOpen && n ? 'open' : ''}"><aside id="notelist"><button class="primary" data-act="newnote">+ New note</button><input id="nfind" placeholder="Search notes" value="${esc(ui.nfind)}" style="margin-top:8px"><div id="nitems"></div></aside>
-  <section>${n ? `<button class="back mobile-only" data-act="notelist">‹ All notes</button><input id="ntitle" value="${esc(n.title)}" aria-label="Note name" placeholder="Note name"><div class="bar" style="margin:8px 0" id="tools"><button data-fmt="h2">Heading</button><button data-fmt="p">Paragraph</button><button data-fmt="ul">• Bullets</button><button class="danger" data-act="delnote">Delete note</button></div><div id="editor" contenteditable="true" aria-label="Note text">${cleanHtml(n.html)}</div><p id="nmod"></p>` : '<p>No notes yet. Press New note.</p>'}</section></div>`;
-  const list = () => {
-    const f = ui.nfind.toLowerCase();
-    $('#nitems').innerHTML = [...state.notes].sort((a, b) => b.modified - a.modified).filter(x => (x.title + ' ' + plain(x.html)).toLowerCase().includes(f)).map(x => `<button data-note="${esc(x.id)}" class="${x.id === ui.note ? 'on' : ''}">${esc(x.title || 'Untitled')}<small>${new Date(x.modified).toLocaleString('en-IN')}</small></button>`).join('');
-    if (n) $('#nmod').textContent = 'Last modified: ' + new Date(n.modified).toLocaleString('en-IN') + ' (saved automatically)';
-  };
-  $('#nfind').oninput = e => { ui.nfind = e.target.value; list(); };
-  if (n) {
-    const touch = () => { n.title = $('#ntitle').value; n.html = cleanHtml($('#editor').innerHTML); n.modified = Date.now(); save(); list(); };
-    $('#ntitle').oninput = $('#editor').oninput = touch;
-    $('#editor').onpaste = e => { e.preventDefault(); document.execCommand('insertText', false, e.clipboardData.getData('text/plain')); };
-    $('#tools').onpointerdown = e => { if (e.target.dataset.fmt) e.preventDefault(); };
-    $('#tools').onclick = e => { const f = e.target.dataset.fmt; if (!f) return; $('#editor').focus(); if (f === 'ul') document.execCommand('insertUnorderedList'); else document.execCommand('formatBlock', false, f); touch(); };
   }
-  list();
-}
+  const alertBox = (title, msg) => dialog({ title, body: `<p>${esc(msg)}</p>`, cancel: null });
+  function showError(e) {
+    if (!(e && e.userError)) console.error(e);
+    if (e && e.userError) return alertBox('Not saved', e.message);
+    const full = e && e.name === 'QuotaExceededError';
+    return alertBox('Storage error', (full ? 'The device storage is full. Free some space and try again.' : 'The data could not be read or saved: ' + (e && e.message || e)) + ' Your last change was NOT saved.');
+  }
 
-/* ---------- backup ---------- */
-function backup() {
-  view.innerHTML = `<h1>Backup & Restore</h1><p>Your data is stored only on this device, in this browser. It is not copied between your iPhone and laptop. <b>Save a backup regularly</b> and keep it somewhere safe, such as the Files app, email or your drive.</p><p>Last backup: <b>${state.lastBackup ? new Date(state.lastBackup).toLocaleString('en-IN') : 'never'}</b></p>
-  <div class="bar"><button class="primary" data-act="backup">Download backup</button></div><h2>Restore</h2><p>Restoring replaces all stock and notes on this device. To move data between devices, back up on one and restore on the other.</p><input type="file" id="restore" accept=".json,application/json">`;
-  $('#restore').onchange = async e => {
-    const file = e.target.files[0]; if (!file) return;
+  async function reload() { S = await DB.readAll(); L = C.ledger(S.qualities, S.entries); }
+  async function changed() { await reload(); if (channel) channel.postMessage('changed'); }
+
+  /* ---------- actions ---------- */
+  async function removeEntry(id) {
+    const e = S.entries.find(x => x.id === id); if (!e) return;
+    const yes = await dialog({ title: 'Delete this entry?', ok: 'Delete', danger: true, body: `${entryFacts(e, qLabel(qById(e.qualityId)))}<p>It will move to Deleted Records and balances will be recalculated.</p>` });
+    if (!yes) return;
     try {
-      const next = checkBackup(JSON.parse(await file.text()));
-      if (prompt(`This backup has ${Object.keys(next.entries).length} dates and ${next.notes.length} notes. It will REPLACE everything on this device (now ${Object.keys(state.entries).length} dates). Type RESTORE to continue.`) !== 'RESTORE') return;
-      next.pin = state.pin; state = next; save(); alert('Backup restored.'); backup();
-    } catch (err) { alert('Restore failed, nothing was changed. ' + err.message); }
-    finally { e.target.value = ''; }
+      await DB.deleteEntry(id); await changed(); render();
+      toast('Entry deleted.', 'Undo', () => restore(id, 'Deletion undone. Entry restored.'));
+    } catch (err) { showError(err); }
+  }
+  async function restore(id, msg) {
+    try { await DB.restoreEntry(id); await changed(); render(); toast(msg || 'Entry restored.'); }
+    catch (err) { showError(err); }
+  }
+  const entryFacts = (e, name) => `<dl class="facts"><dt>Date</dt><dd>${C.showDate(e.date)}</dd><dt>Quality</dt><dd>${esc(name)}</dd><dt>IN</dt><dd>${F(e.inQty)}</dd><dt>OUT</dt><dd>${F(e.outQty)}</dd><dt>Remarks</dt><dd class="pre">${esc(e.remarks) || '–'}</dd></dl>`;
+
+  function exportSheets(kind, sheets, base) {
+    try {
+      Exporter.download(kind === 'xlsx' ? Exporter.xlsx(sheets) : Exporter.pdf(sheets), `${base}.${kind}`);
+      const odd = kind === 'pdf' && sheets.some(s => /[^\x20-\x7E\xA0-\xFF–—]/.test(JSON.stringify([s.title, s.subtitle, s.head, s.rows]).replace(/\\[nrt]/g, ' ')));
+      toast(odd ? 'PDF created. Some non-English characters show as "?" in PDF; use Excel to keep them.' : `${kind === 'xlsx' ? 'Excel' : 'PDF'} file created.`, null, null, odd ? 9000 : 4000);
+    } catch (err) { alertBox('Export failed', err.message); }
+  }
+
+  /* ---------- Home ---------- */
+  function pageHome() {
+    const today = C.localISO(), m = today.slice(0, 7), y = today.slice(0, 4);
+    const sum = (from, to) => C.totals(S.qualities.map(q => C.period(L, q.id, from, to)));
+    const d = sum(today, today), mo = sum(m + '-01', m + '-31'), yr = sum(y + '-01-01', y + '-12-31');
+    const available = S.qualities.reduce((t, q) => t + C.balanceAt(L, q.id), 0);
+    const active = S.qualities.filter(q => C.balanceAt(L, q.id) !== 0).length;
+    const card = (label, value, sub, cls = '') => `<div class="card stat ${cls}"><div class="label">${label}</div><div class="value">${value}</div><div class="sub">${sub}</div></div>`;
+    const last = S.meta.lastBackup, dirty = Math.max(0, ...S.entries.map(e => e.updatedAt), ...S.notes.map(n => n.updatedAt), ...S.trash.map(t => t.deletedAt));
+    const remind = dirty && (!last || (dirty > last && Date.now() - last > 7 * 864e5));
+    return `<div class="pagehead"><div><h1>Dashboard</h1><p class="muted">${C.showDate(today)}</p></div><a class="btn" href="#add">${icon('add')} Add Entry</a></div>
+    ${remind ? `<div class="notice">${last ? 'Your last backup was ' + stamp(last) + '.' : 'You have not made a backup yet.'} <a href="#settings">Back up now</a></div>` : ''}
+    <div class="grid stats">
+      ${card('Total available stock', bal(available), 'All qualities, now', 'main')}
+      ${card('Active qualities', active, `with stock on hand, of ${S.qualities.length}`)}
+      ${card("Today's IN", F(d.in), C.showDate(today))}${card("Today's OUT", F(d.out), C.showDate(today))}
+      ${card('Monthly IN', F(mo.in), monthName(m))}${card('Monthly OUT', F(mo.out), monthName(m))}
+      ${card('Annual IN', F(yr.in), 'Year ' + y)}${card('Annual OUT', F(yr.out), 'Year ' + y)}
+    </div>`;
+  }
+
+  /* ---------- Master register (desktop) and quality cards (mobile) ---------- */
+  function registerData(filter) {
+    const dates = [...new Set(S.entries.map(e => e.date))].sort();
+    const shown = dates.filter(d => !filter || d.startsWith(filter));
+    const maps = S.qualities.map(q => { const l = L.get(q.id); return { q, l, i: 0, bal: l.start, seen: l.start !== 0 }; });
+    const rows = []; let k = 0;
+    for (const date of dates) {
+      const cells = maps.map(m => {
+        let r = null;
+        if (m.l.rows[m.i] && m.l.rows[m.i].date === date) { r = m.l.rows[m.i++]; m.bal = r.closing; m.seen = true; }
+        return { q: m.q, in: r ? r.in : 0, out: r ? r.out : 0, bal: m.seen ? m.bal : null, moved: !!r };
+      });
+      if (date === shown[k]) { rows.push({ date, cells }); k++; }
+    }
+    return { dates, rows };
+  }
+  function regFilter() {
+    const dates = [...new Set(S.entries.map(e => e.date))].sort();
+    const months = [...new Set(dates.map(d => d.slice(0, 7)))], years = [...new Set(dates.map(d => d.slice(0, 4)))];
+    let f = ui.regMonth;
+    if (f === null) f = dates.length > 200 ? years[years.length - 1] : '';
+    if (f && !months.includes(f) && !years.includes(f)) f = '';
+    return { f, months, years };
+  }
+  function pageStock() {
+    if (mq.matches) return pageCards();
+    const { f, months, years } = regFilter();
+    const { rows, dates } = registerData(f);
+    const head = `<tr><th class="datecol" rowspan="2">Date</th>${S.qualities.map(q => `<th colspan="3" class="qhead" data-qcol="${q.id}"><a href="#quality/${q.id}" title="Open ${esc(qLabel(q))} details">${qHtml(q)}</a></th>`).join('')}</tr>
+      <tr>${S.qualities.map(() => '<th class="sub qs">IN</th><th class="sub">OUT</th><th class="sub">BALANCE</th>').join('')}</tr>`;
+    const body = rows.map(r => `<tr><th class="datecol" scope="row">${C.showDate(r.date)}</th>${r.cells.map(c => {
+      const open = c.moved ? ` data-day="${r.date}|${c.q.id}" tabindex="0"` : '';
+      return `<td class="qs"${open}>${num(c.in)}</td><td${open}>${num(c.out)}</td><td class="balcell${c.moved ? '' : ' carried'}">${c.bal === null ? '<span class="dash">–</span>' : bal(c.bal)}</td>`;
+    }).join('')}</tr>`).join('');
+    return `<div class="pagehead"><div><h1>Master Stock Register</h1><p class="muted">Rows are dates, columns are qualities. Click an IN or OUT figure to view, edit or delete its entries.</p></div></div>
+    <div class="toolbar">
+      <a class="btn" href="#add">${icon('add')} Add date / entry</a>
+      <label>Show <select id="regMonth"><option value="">All dates</option>${years.slice().reverse().map(y => `<option value="${y}"${y === f ? ' selected' : ''}>Year ${y}</option>`).join('')}${months.slice().reverse().map(m => `<option value="${m}"${m === f ? ' selected' : ''}>${monthName(m)}</option>`).join('')}</select></label>
+      <label>Go to quality <select id="regJump">${qOptions('', 'Select…')}</select></label>
+      <span class="spacer"></span>
+      <button class="btn light" data-regx="xlsx">Excel</button><button class="btn light" data-regx="pdf">PDF</button>
+      <a class="btn light" href="#trash">${icon('trash')} Deleted Records (${S.trash.length})</a>
+    </div>
+    ${rows.length ? `<div class="register" id="register"><table><thead>${head}</thead><tbody>${body}</tbody></table></div>
+    <p class="muted small-text">Lighter balances are carried forward from an earlier date. Monthly and annual totals are on the <a href="#reports">Stock Summary &amp; Totals</a> page.</p>`
+      : `<div class="register empty-reg"><table><thead>${head}</thead></table></div><div class="empty">${dates.length ? 'No dates in this period.' : 'No stock entries yet. Use “Add date / entry” to begin. If you already have stock on hand, first set each quality’s starting stock in <a href="#settings">Settings</a>.'}</div>`}`;
+  }
+  function bindStock() {
+    if (mq.matches) {
+      const s = $('#cardSearch');
+      s.oninput = () => { ui.stockSearch = s.value; $('#cards').innerHTML = cardsHtml(); };
+      return;
+    }
+    $('#regMonth').onchange = e => { ui.regMonth = e.target.value; render(); };
+    $('#regJump').onchange = e => {
+      const th = $(`[data-qcol="${e.target.value}"]`), box = $('.register');
+      if (th) box.scrollLeft = th.offsetLeft - $('.datecol', box).offsetWidth;
+    };
+    $$('[data-regx]').forEach(b => b.onclick = () => exportRegister(b.dataset.regx));
+    const box = $('#register');
+    if (box) {
+      box.scrollTop = box.scrollHeight;   // newest dates in view
+      const act = e => { const td = e.target.closest('[data-day]'); if (td) dayDialog(...td.dataset.day.split('|')); };
+      box.onclick = act; box.onkeydown = e => { if (e.key === 'Enter') act(e); };
+    }
+  }
+  function exportRegister(kind) {
+    const { f } = regFilter(), { rows } = registerData(f);
+    if (!rows.length) return alertBox('Nothing to export', 'There are no dates in this view.');
+    const per = kind === 'pdf' ? 6 : S.qualities.length, sheets = [];
+    for (let s = 0; s < S.qualities.length; s += per) {
+      const qs = S.qualities.slice(s, s + per);
+      sheets.push({
+        name: 'Stock Register', title: 'Master Stock Register', subtitle: `${f ? (f.length === 4 ? 'Year ' + f : monthName(f)) : 'All dates'}  |  Created ${stamp(Date.now())}`,
+        head: [['Date', ...qs.flatMap(q => [qLabel(q), '', ''])], ['', ...qs.flatMap(() => ['IN', 'OUT', 'BALANCE'])]],
+        merges: [[0, 0, 1, 0], ...qs.map((_, i) => [0, 1 + i * 3, 0, 3 + i * 3])],
+        rows: rows.map(r => [C.showDate(r.date), ...r.cells.slice(s, s + per).flatMap(c => [c.in ? { n: c.in } : '-', c.out ? { n: c.out } : '-', c.bal === null ? '-' : { n: c.bal }])]),
+        widths: [12, ...qs.flatMap(() => [11, 11, 12])]
+      });
+    }
+    exportSheets(kind, sheets, `MT-STOCK_register_${f || 'all'}_${fileStamp()}`);
+  }
+  function dayDialog(date, qid) {
+    const q = qById(qid), list = S.entries.filter(e => e.date === date && e.qualityId === qid).sort((a, b) => a.createdAt - b.createdAt);
+    const d = L.get(qid).rows.find(r => r.date === date);
+    const p = dialog({ title: `${qLabel(q)} – ${C.showDate(date)}`, ok: 'Close', cancel: null, body: `<p>Opening ${F(d.opening)} + IN ${F(d.in)} − OUT ${F(d.out)} = <b>Balance ${F(d.closing)}</b></p><ul class="entries">${list.map(e => entryRow(e, false)).join('')}</ul>` });
+    const dlg = $$('dialog').pop();
+    dlg.addEventListener('click', e => { if (e.target.closest('[data-edit],[data-del]')) $('form', dlg).requestSubmit(); }, true);
+    return p;
+  }
+  function entryRow(e, withQuality = true, withDate = false) {
+    return `<li><div class="einfo">${withDate ? `<b>${C.showDate(e.date)}</b> ` : ''}${withQuality ? `<a href="#quality/${e.qualityId}" class="qname">${qHtml(qById(e.qualityId))}</a>` : ''}<span class="io">IN <b>${F(e.inQty)}</b></span><span class="io">OUT <b>${F(e.outQty)}</b></span>${e.remarks ? `<div class="remarks">${esc(e.remarks)}</div>` : ''}</div>
+      <div class="eact"><button class="btn small light" data-edit="${e.id}">${icon('edit')} Edit</button><button class="btn small danger-light" data-del="${e.id}">${icon('trash')} Delete</button></div></li>`;
+  }
+  function cardsHtml() {
+    const t = ui.stockSearch.trim().toLowerCase();
+    const list = S.qualities.filter(q => qLabel(q).toLowerCase().includes(t));
+    return list.map(q => {
+      const p = C.period(L, q.id, '0000-00-00', '9999-99-99');
+      return `<a class="card qcard" href="#quality/${q.id}"><h3>${qHtml(q)}</h3><div class="trio"><div><span>IN</span><b>${F(p.in)}</b></div><div><span>OUT</span><b>${F(p.out)}</b></div><div class="b"><span>BALANCE</span><b>${bal(p.closing)}</b></div></div></a>`;
+    }).join('') || '<div class="empty">No quality matches your search.</div>';
+  }
+  function pageCards() {
+    return `<div class="pagehead"><div><h1>Stock</h1><p class="muted">Tap a quality to see its history. IN and OUT are all-time totals.</p></div></div>
+    <input type="search" id="cardSearch" placeholder="Search quality…" aria-label="Search quality" value="${esc(ui.stockSearch)}">
+    <div class="rowbtns"><a class="btn light" href="#trash">${icon('trash')} Deleted Records (${S.trash.length})</a></div>
+    <div class="grid cards" id="cards">${cardsHtml()}</div>`;
+  }
+
+  /* ---------- Entry form ---------- */
+  let editing = null;
+  function pageAdd(params) {
+    const id = params.get('id');
+    editing = id ? S.entries.find(e => e.id === id) || null : null;
+    const e = editing, today = C.localISO();
+    const val = v => v ? C.plain(v) : '';
+    return `<div class="pagehead"><div><h1>${e ? 'Edit Entry' : 'Add Stock Entry'}</h1></div></div>
+    <div class="split"><form class="card form" id="entryForm" novalidate autocomplete="off">
+      <label>Date<input type="date" id="fDate" min="2000-01-01" max="${today}" value="${e ? e.date : esc(ui.lastDate || today)}" required></label>
+      <label>Quality<select id="fQ">${qOptions(e ? e.qualityId : params.get('q') || '', 'Select quality…')}</select></label>
+      <div class="two"><label>IN quantity<input type="text" inputmode="decimal" id="fIn" placeholder="0" value="${e ? val(e.inQty) : ''}"></label>
+      <label>OUT quantity<input type="text" inputmode="decimal" id="fOut" placeholder="0" value="${e ? val(e.outQty) : ''}"></label></div>
+      <div class="preview" id="preview" aria-live="polite"></div>
+      <label>Remarks (optional)<textarea id="fRem" rows="2">${e ? esc(e.remarks) : ''}</textarea></label>
+      <p class="error" id="formError" role="alert"></p>
+      <div class="actions"><button class="btn big" type="submit">${e ? 'Save changes' : 'Save entry'}</button>${e ? '<button type="button" class="btn light big" id="cancelEdit">Cancel</button>' : ''}</div>
+    </form>
+    <section class="card"><h2>Entries</h2><input type="search" id="entrySearch" placeholder="Search quality, date (DD-MM-YYYY), quantity or remarks" aria-label="Search entries" value="${esc(ui.entrySearch)}"><div id="entryList">${entryListHtml()}</div></section></div>`;
+  }
+  function entryListHtml() {
+    const words = ui.entrySearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const list = S.entries.filter(e => {
+      const hay = [qLabel(qById(e.qualityId)), C.showDate(e.date), C.plain(e.inQty), C.plain(e.outQty), F(e.inQty), F(e.outQty), e.remarks].join(' ').toLowerCase();
+      return words.every(w => hay.includes(w));
+    }).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
+    if (!list.length) return `<div class="empty">${S.entries.length ? 'No entries match.' : 'No entries yet.'}</div>`;
+    return `<p class="muted small-text">${list.length} entr${list.length === 1 ? 'y' : 'ies'}</p><ul class="entries">${list.slice(0, ui.entryLimit).map(e => entryRow(e, true, true)).join('')}</ul>${list.length > ui.entryLimit ? '<button class="btn light" id="more">Show more</button>' : ''}`;
+  }
+  function readForm() {
+    return { date: $('#fDate').value, qualityId: $('#fQ').value, inQty: C.parseQty($('#fIn').value), outQty: C.parseQty($('#fOut').value), remarks: $('#fRem').value };
+  }
+  function updatePreview() {
+    const box = $('#preview'); if (!box) return;
+    const d = readForm();
+    $('#fIn').classList.toggle('invalid', d.inQty === null); $('#fOut').classList.toggle('invalid', d.outQty === null);
+    if (!d.qualityId) { box.innerHTML = 'Select a quality to see its balance.'; return; }
+    const q = qById(d.qualityId), current = C.balanceAt(L, q.id);
+    let html = `<div>Current balance of <b>${qHtml(q)}</b>: <b class="bignum">${bal(current)}</b></div>`;
+    if (d.inQty === null || d.outQty === null) html += '<div class="error">Use numbers only (up to 9 digits and 3 decimals, no commas or minus sign).</div>';
+    else if (C.validDate(d.date)) {
+      const rest = S.entries.filter(e => !editing || e.id !== editing.id);
+      const next = rest.concat({ qualityId: q.id, date: d.date, inQty: d.inQty, outQty: d.outQty });
+      const NL = C.ledger(S.qualities, next);
+      const p = C.period(NL, q.id, d.date, d.date);
+      html += `<div class="calc">On ${C.showDate(d.date)} after saving:<br>Opening ${F(p.opening)} + IN ${F(p.in)} − OUT ${F(p.out)} = <b>${bal(p.closing)}</b></div><div>New current balance: <b>${bal(C.balanceAt(NL, q.id))}</b></div>`;
+      const n = C.findNegative(S.qualities, S.entries, S.qualities, next);
+      if (n) html += `<div class="warn">${esc(qLabel(n.quality))} would be ${F(n.balance)} on ${C.showDate(n.date)}. ${S.settings.allowNegative ? 'Negative stock is currently allowed.' : 'This cannot be saved.'}</div>`;
+    }
+    box.innerHTML = html;
+  }
+  function bindAdd() {
+    const form = $('#entryForm');
+    form.oninput = updatePreview; form.onchange = updatePreview;
+    updatePreview();
+    let saving = false;
+    form.onsubmit = async ev => {
+      ev.preventDefault();
+      if (saving) return;
+      const d = readForm(), err = $('#formError'); err.textContent = '';
+      if (d.inQty === null || d.outQty === null) { err.textContent = 'Correct the highlighted quantity.'; return; }
+      saving = true;
+      try {
+        await DB.saveEntry(d, editing && editing.id, editing && editing.updatedAt);
+        await changed();
+        const label = qLabel(qById(d.qualityId));
+        if (editing) { editing = null; toast('Changes saved. Balances recalculated.'); goBack('#add'); }
+        else {
+          ui.lastDate = d.date === C.localISO() ? null : d.date;
+          for (const s of ['#fIn', '#fOut', '#fRem', '#fQ']) $(s).value = '';
+          updatePreview(); $('#entryList').innerHTML = entryListHtml();
+          toast(`Saved ${label} on ${C.showDate(d.date)}. Balance now ${F(C.balanceAt(L, d.qualityId))}.`);
+        }
+      } catch (e) { if (e.userError) err.textContent = e.message; else showError(e); }
+      finally { saving = false; }
+    };
+    if ($('#cancelEdit')) $('#cancelEdit').onclick = () => goBack('#add');
+    const s = $('#entrySearch');
+    s.oninput = () => { ui.entrySearch = s.value; ui.entryLimit = 50; $('#entryList').innerHTML = entryListHtml(); };
+    $('#entryList').addEventListener('click', e => { if (e.target.id === 'more') { ui.entryLimit += 100; $('#entryList').innerHTML = entryListHtml(); } });
+  }
+
+  /* ---------- Quality detail ---------- */
+  function qualityHistory(qid) {
+    const words = ui.qSearch.trim().toLowerCase();
+    const rows = L.get(qid).rows.filter(r => (!ui.qFrom || r.date >= ui.qFrom) && (!ui.qTo || r.date <= ui.qTo)).slice().reverse();
+    let out = '';
+    if (ui.qFrom || ui.qTo) {
+      const p = C.period(L, qid, ui.qFrom || '0000-00-00', ui.qTo || '9999-99-99');
+      out += `<div class="notice">Selected period: Opening ${F(p.opening)} · IN ${F(p.in)} · OUT ${F(p.out)} · Closing ${F(p.closing)}</div>`;
+    }
+    let any = false;
+    for (const r of rows) {
+      const list = S.entries.filter(e => e.qualityId === qid && e.date === r.date && (!words || [C.showDate(e.date), C.plain(e.inQty), C.plain(e.outQty), F(e.inQty), F(e.outQty), e.remarks].join(' ').toLowerCase().includes(words))).sort((a, b) => a.createdAt - b.createdAt);
+      if (!list.length) continue;
+      any = true;
+      out += `<div class="day"><div class="dayhead"><b>${C.showDate(r.date)}</b><span>Opening ${F(r.opening)}</span><span>IN ${F(r.in)}</span><span>OUT ${F(r.out)}</span><span class="b">Balance ${bal(r.closing)}</span></div><ul class="entries">${list.map(e => entryRow(e, false)).join('')}</ul></div>`;
+    }
+    return out + (any ? '' : '<div class="empty">No entries found.</div>');
+  }
+  function pageQuality(params, qid) {
+    const q = qById(qid);
+    if (!q) return '<div class="empty">Quality not found.</div>';
+    const p = C.period(L, qid, '0000-00-00', '9999-99-99');
+    const tile = (l, v, c = '') => `<div class="card stat ${c}"><div class="label">${l}</div><div class="value">${v}</div></div>`;
+    return `<div class="pagehead"><div><a href="#stock" class="backlink">${icon('back')} Stock</a><h1>${qHtml(q)}</h1></div><div class="rowbtns"><a class="btn" href="#add?q=${q.id}">${icon('add')} Add Entry</a><button class="btn light" id="rename">Rename</button></div></div>
+    <div class="grid three">${tile('Total IN', F(p.in))}${tile('Total OUT', F(p.out))}${tile('Available balance', bal(p.closing), 'main')}</div>
+    ${p.opening ? `<p class="muted">Includes starting stock of ${F(p.opening)}: ${F(p.opening)} + ${F(p.in)} − ${F(p.out)} = ${F(p.closing)}</p>` : ''}
+    <section class="card"><h2>Date-wise history</h2>
+    <div class="filters"><label>From<input type="date" id="qFrom" value="${ui.qFrom}"></label><label>To<input type="date" id="qTo" value="${ui.qTo}"></label><label class="grow">Search<input type="search" id="qSearch" placeholder="Remarks, quantity or date" value="${esc(ui.qSearch)}"></label><button class="btn light" id="qClear">Clear</button></div>
+    <div id="qHistory">${qualityHistory(qid)}</div></section>`;
+  }
+  function bindQuality(params, qid) {
+    if (!qById(qid)) return;
+    const upd = () => { ui.qFrom = $('#qFrom').value; ui.qTo = $('#qTo').value; ui.qSearch = $('#qSearch').value; $('#qHistory').innerHTML = qualityHistory(qid); };
+    for (const s of ['#qFrom', '#qTo', '#qSearch']) $(s).oninput = upd;
+    $('#qClear').onclick = () => { ui.qFrom = ui.qTo = ui.qSearch = ''; render(); };
+    $('#rename').onclick = () => editQuality(qid);
+  }
+  async function editQuality(qid) {
+    const q = qById(qid);
+    const ok = await dialog({
+      title: 'Edit quality ' + qLabel(q), ok: 'Save',
+      body: `<label>Name<input id="qName" maxlength="30" value="${esc(q.name)}"></label><label>Starting stock (held before your first entry)<input id="qStart" inputmode="decimal" value="${q.startQty ? C.plain(q.startQty) : ''}" placeholder="0"></label><p class="muted small-text">Starting stock is added to the opening balance. It is not counted as IN. Renaming keeps all history.</p>`,
+      validate: async d => {
+        const start = C.parseQty($('#qStart', d).value);
+        if (start === null) throw new Error('Enter a valid starting stock.');
+        await DB.saveQuality(qid, $('#qName', d).value, start);
+      }
+    });
+    if (ok) { await changed(); render(); toast('Quality saved.'); }
+  }
+
+  /* ---------- Stock Summary & Totals ---------- */
+  function reportData() {
+    let from, to, title, label;
+    if (ui.tab === 'daily') { from = to = ui.date; title = 'Daily Summary'; label = C.showDate(ui.date); }
+    else if (ui.tab === 'monthly') { const [y, m] = ui.month.split('-').map(Number); from = ui.month + '-01'; to = ui.month + '-' + String(C.lastDay(y, m)).padStart(2, '0'); title = 'Monthly Summary'; label = monthName(ui.month); }
+    else { from = ui.year + '-01-01'; to = ui.year + '-12-31'; title = 'Annual Summary'; label = 'Year ' + ui.year; }
+    const qs = S.qualities.filter(q => !ui.repQ || q.id === ui.repQ);
+    const rows = qs.map(q => Object.assign({ q }, C.period(L, q.id, from, to)));
+    return { title, label, rows, total: C.totals(rows), available: qs.reduce((t, q) => t + C.balanceAt(L, q.id), 0) };
+  }
+  const closingName = () => ui.tab === 'annual' ? (ui.year >= +C.localISO().slice(0, 4) ? 'Balance to date' : 'Year-end balance') : 'Closing balance';
+  function reportBody() {
+    const r = reportData(), word = { daily: 'Daily', monthly: 'Monthly', annual: 'Annual' }[ui.tab], cn = closingName();
+    const tile = (l, v, c = '') => `<div class="card stat ${c}"><div class="label">${l}</div><div class="value">${v}</div></div>`;
+    const tr = (name, x, cls = '') => `<tr class="${cls}"><th scope="row">${name}</th><td data-l="Opening">${F(x.opening)}</td><td data-l="IN">${F(x.in)}</td><td data-l="OUT">${F(x.out)}</td><td data-l="${cn}" class="balcell">${bal(x.closing)}</td></tr>`;
+    return `<h2>${r.title} – ${r.label}</h2>
+    <div class="grid stats">${tile(word + ' IN total', F(r.total.in))}${tile(word + ' OUT total', F(r.total.out))}${tile(cn, bal(r.total.closing), 'main')}${ui.tab === 'annual' ? tile('Overall available stock (now)', bal(r.available)) : ''}</div>
+    <div class="tablewrap"><table class="rtable"><thead><tr><th>Quality</th><th>Opening</th><th>IN</th><th>OUT</th><th>${cn}</th></tr></thead>
+    <tbody>${r.rows.map(x => tr(`<a href="#quality/${x.q.id}">${qHtml(x.q)}</a>`, x, x.in || x.out || x.opening || x.closing ? '' : 'zero')).join('')}${ui.repQ ? '' : tr('Overall total', r.total, 'total')}</tbody></table></div>
+    <p class="muted small-text">Opening balance carries forward all earlier movements. Closing = Opening + IN − OUT.</p>`;
+  }
+  function pageReports() {
+    const thisYear = +C.localISO().slice(0, 4);
+    const ys = S.entries.map(e => +e.date.slice(0, 4)).concat(thisYear, ui.year);
+    const years = []; for (let y = Math.max(...ys); y >= Math.min(...ys); y--) years.push(y);
+    const picker = ui.tab === 'daily' ? `<label>Date<input type="date" id="rDate" value="${ui.date}"></label>`
+      : ui.tab === 'monthly' ? `<label>Month<select id="rMon">${Array.from({ length: 12 }, (_, i) => `<option value="${String(i + 1).padStart(2, '0')}"${i + 1 === +ui.month.slice(5) ? ' selected' : ''}>${new Date(2000, i, 1).toLocaleDateString('en-GB', { month: 'long' })}</option>`).join('')}</select></label><label>Year<select id="rMonYear">${[...new Set(years.concat(+ui.month.slice(0, 4)))].sort((a, b) => b - a).map(y => `<option${y === +ui.month.slice(0, 4) ? ' selected' : ''}>${y}</option>`).join('')}</select></label>`
+      : `<label>Year<select id="rYear">${years.map(y => `<option${y === ui.year ? ' selected' : ''}>${y}</option>`).join('')}</select></label>`;
+    return `<div class="pagehead"><div><h1>Stock Summary &amp; Totals</h1></div></div>
+    <div class="tabs" role="tablist">${['daily', 'monthly', 'annual'].map(t => `<button role="tab" aria-selected="${ui.tab === t}" data-tab="${t}">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div>
+    <div class="filters">${picker}<label>Quality<select id="rQ">${qOptions(ui.repQ, 'All qualities')}</select></label><span class="spacer"></span><button class="btn" data-repx="xlsx">Export Excel</button><button class="btn" data-repx="pdf">Export PDF</button></div>
+    <div id="report">${reportBody()}</div>`;
+  }
+  function bindReports() {
+    $$('[data-tab]').forEach(b => b.onclick = () => { ui.tab = b.dataset.tab; render(); });
+    const upd = () => { $('#report').innerHTML = reportBody(); };
+    if ($('#rDate')) $('#rDate').onchange = e => { if (C.validDate(e.target.value)) { ui.date = e.target.value; upd(); } };
+    if ($('#rMon')) $('#rMon').onchange = $('#rMonYear').onchange = () => { ui.month = $('#rMonYear').value + '-' + $('#rMon').value; upd(); };
+    if ($('#rYear')) $('#rYear').onchange = e => { ui.year = +e.target.value; upd(); };
+    $('#rQ').onchange = e => { ui.repQ = e.target.value; upd(); };
+    $$('[data-repx]').forEach(b => b.onclick = () => {
+      const r = reportData(), cn = closingName(), line = (n, x) => [n, { n: x.opening }, { n: x.in }, { n: x.out }, { n: x.closing }];
+      exportSheets(b.dataset.repx, [{
+        name: r.title, title: r.title + ' - ' + r.label, subtitle: `${ui.repQ ? 'Quality: ' + qLabel(qById(ui.repQ)) : 'All qualities'}  |  Created ${stamp(Date.now())}${ui.tab === 'annual' ? '  |  Overall available stock now: ' + F(r.available) : ''}`,
+        head: [['Quality', 'Opening', 'IN', 'OUT', cn]], rows: r.rows.map(x => line(qLabel(x.q), x)).concat(ui.repQ ? [] : [line('Overall total', r.total)]), boldLast: !ui.repQ, widths: [22, 18, 18, 18, 20]
+      }], `MT-STOCK_${ui.tab}_${ui.tab === 'daily' ? ui.date : ui.tab === 'monthly' ? ui.month : ui.year}_${fileStamp()}`);
+    });
+  }
+
+  /* ---------- Deleted records ---------- */
+  function trashList() {
+    const t = ui.trashSearch.trim().toLowerCase();
+    const list = S.trash.filter(r => { const e = r.entry, q = qById(e.qualityId); return !t || [qLabel(q), C.showDate(e.date), C.plain(e.inQty), C.plain(e.outQty), e.remarks].join(' ').toLowerCase().includes(t); }).sort((a, b) => b.deletedAt - a.deletedAt);
+    if (!list.length) return `<div class="empty">${S.trash.length ? 'No deleted records match.' : 'No deleted records.'}</div>`;
+    return list.map(r => `<article class="card deleted">${entryFacts(r.entry, qLabel(qById(r.entry.qualityId)))}<p class="muted small-text">Deleted on ${stamp(r.deletedAt)}${r.qualityName && r.qualityName !== qById(r.entry.qualityId).name ? ` · quality was then named “${esc(r.qualityName)}”` : ''}</p><div class="rowbtns"><button class="btn" data-restore="${r.id}">Restore</button><button class="btn danger-light" data-purge="${r.id}">Delete permanently</button></div></article>`).join('');
+  }
+  function pageTrash() {
+    return `<div class="pagehead"><div><a href="#stock" class="backlink">${icon('back')} Stock</a><h1>Deleted Records</h1><p class="muted">These do not count in any balance or report unless restored.</p></div></div>
+    <input type="search" id="trashSearch" placeholder="Search deleted records" aria-label="Search deleted records" value="${esc(ui.trashSearch)}"><div class="grid trashgrid" id="trashList">${trashList()}</div>`;
+  }
+  function bindTrash() {
+    $('#trashSearch').oninput = e => { ui.trashSearch = e.target.value; $('#trashList').innerHTML = trashList(); };
+    $('#trashList').onclick = async ev => {
+      const b = ev.target.closest('button'); if (!b) return;
+      if (b.dataset.restore) restore(b.dataset.restore);
+      if (b.dataset.purge) {
+        const r = S.trash.find(x => x.id === b.dataset.purge);
+        if (r && await dialog({ title: 'Delete permanently?', ok: 'Delete permanently', danger: true, body: `${entryFacts(r.entry, qLabel(qById(r.entry.qualityId)))}<p><b>This cannot be undone.</b></p>` })) {
+          try { await DB.purge(r.id); await changed(); render(); toast('Record permanently deleted.'); } catch (e) { showError(e); }
+        }
+      }
+    };
+  }
+
+  /* ---------- Notes ---------- */
+  let draft = null, base = null, noteTimer = null, noteDirty = false, saveChain = Promise.resolve();
+  const noteTitle = n => n.title.trim() || 'Untitled note';
+  function noteListHtml(activeId) {
+    const t = ui.noteSearch.trim().toLowerCase();
+    const list = S.notes.filter(n => !t || (n.title + '\n' + n.body).toLowerCase().includes(t)).sort((a, b) => b.updatedAt - a.updatedAt);
+    if (!list.length) return `<div class="empty">${S.notes.length ? 'No notes match.' : 'No notes yet.'}</div>`;
+    return list.map(n => `<a href="#notes/${n.id}" class="noteitem${n.id === activeId ? ' active' : ''}"><b>${esc(noteTitle(n))}</b><span>${esc(n.body.slice(0, 90))}</span><small>Created ${stamp(n.createdAt)}<br>Edited ${stamp(n.updatedAt)}</small></a>`).join('');
+  }
+  function pageNotes(params, id) {
+    const n = id ? S.notes.find(x => x.id === id) : null;
+    draft = n ? Object.assign({}, n) : null; base = n ? n.updatedAt : null; noteDirty = false;
+    return `<div class="pagehead"><div><h1>My Notes</h1></div><button class="btn" id="newNote">${icon('add')} New note</button></div>
+    <div class="notes ${n ? 'open' : ''}"><aside><input type="search" id="noteSearch" placeholder="Search notes" aria-label="Search notes" value="${esc(ui.noteSearch)}"><div id="noteList">${noteListHtml(id)}</div></aside>
+    ${n ? `<section class="card editor"><a href="#notes" class="backlink onlymobile">${icon('back')} All notes</a>
+      <input id="nTitle" class="ntitle" placeholder="Note title" aria-label="Note title" value="${esc(n.title)}">
+      <p class="muted small-text">Created ${stamp(n.createdAt)} · Last edited <span id="nEdited">${stamp(n.updatedAt)}</span> · <span id="nStatus">Saved</span></p>
+      <div class="rowbtns"><button class="btn small light" data-fmt="# ">Heading</button><button class="btn small light" data-fmt="• ">• Bullet</button><button class="btn small light" id="nPreview">Preview</button><span class="spacer"></span><button class="btn small danger-light" id="nDelete">${icon('trash')} Delete</button></div>
+      <textarea id="nBody" placeholder="Write here… Start a line with # for a heading or • for a bullet." aria-label="Note text">${esc(n.body)}</textarea>
+      <div id="nView" class="noteview" hidden></div></section>` : '<section class="card editor placeholder"><p class="muted">Select a note, or create a new one. Notes save automatically.</p></section>'}</div>`;
+  }
+  function noteView(text) {
+    let html = '', list = false;
+    for (const line of text.split('\n')) {
+      const b = /^\s*(?:•|-|\*)\s+(.*)/.exec(line), h = /^#{1,3}\s+(.*)/.exec(line);
+      if (b) { if (!list) { html += '<ul>'; list = true; } html += `<li>${esc(b[1])}</li>`; continue; }
+      if (list) { html += '</ul>'; list = false; }
+      html += h ? `<h3>${esc(h[1])}</h3>` : line.trim() ? `<p>${esc(line)}</p>` : '<br>';
+    }
+    return html + (list ? '</ul>' : '');
+  }
+  function flushNote() {
+    clearTimeout(noteTimer);
+    if (!noteDirty || !draft) return saveChain;
+    const target = draft; noteDirty = false;
+    saveChain = saveChain.then(async () => {
+      try {
+        const sent = Object.assign({}, target, { updatedAt: Date.now() });
+        const saved = await DB.saveNote(sent, target === draft ? base : target.updatedAt);
+        await changed();
+        target.updatedAt = saved.updatedAt;
+        if (saved.id !== target.id) { target.id = saved.id; target.title = saved.title; toast('This note changed elsewhere, so your text was saved as a separate copy.', null, null, 8000); if (target === draft) { base = saved.updatedAt; location.replace('#notes/' + saved.id); } return; }
+        if (target === draft) {
+          base = saved.updatedAt;
+          if ($('#nStatus')) { $('#nStatus').textContent = noteDirty ? 'Saving…' : 'Saved'; $('#nStatus').className = ''; $('#nEdited').textContent = stamp(saved.updatedAt); $('#noteList').innerHTML = noteListHtml(saved.id); }
+        }
+      } catch (e) {
+        if (target === draft) noteDirty = true;
+        if ($('#nStatus')) { $('#nStatus').textContent = 'NOT SAVED'; $('#nStatus').className = 'neg'; }
+        showError(e);
+      }
+    });
+    return saveChain;
+  }
+  const touchNote = () => {
+    draft.title = $('#nTitle').value; draft.body = $('#nBody').value; noteDirty = true;
+    $('#nStatus').textContent = 'Saving…';
+    clearTimeout(noteTimer); noteTimer = setTimeout(flushNote, 300);
   };
-}
+  function bindNotes(params, id) {
+    $('#newNote').onclick = async () => {
+      await flushNote();
+      const now = Date.now(), n = { id: DB.uid(), title: '', body: '', createdAt: now, updatedAt: now };
+      try { await DB.saveNote(n, null); await changed(); ui.noteSearch = ''; location.hash = '#notes/' + n.id; } catch (e) { showError(e); }
+    };
+    $('#noteSearch').oninput = e => { ui.noteSearch = e.target.value; $('#noteList').innerHTML = noteListHtml(draft && draft.id); };
+    if (!draft) return;
+    const body = $('#nBody');
+    $('#nTitle').oninput = touchNote; body.oninput = touchNote;
+    body.onkeydown = e => {   // Enter continues a bullet list
+      if (e.key !== 'Enter' || e.shiftKey || e.isComposing || body.selectionStart !== body.selectionEnd) return;
+      const at = body.selectionStart, start = body.value.lastIndexOf('\n', at - 1) + 1, m = /^(\s*(?:•|-) )(.*)$/.exec(body.value.slice(start, at));
+      if (!m) return;
+      e.preventDefault();
+      if (!m[2]) body.setRangeText('', start, at, 'end'); else body.setRangeText('\n' + m[1], at, at, 'end');
+      touchNote();
+    };
+    $$('[data-fmt]').forEach(b => b.onclick = () => {
+      if (body.hidden) $('#nPreview').click();
+      const at = body.selectionStart, start = body.value.lastIndexOf('\n', at - 1) + 1;
+      body.setRangeText(b.dataset.fmt, start, start, 'preserve');
+      const pos = at + b.dataset.fmt.length; body.focus(); body.setSelectionRange(pos, pos); touchNote();
+    });
+    $('#nPreview').onclick = () => {
+      const show = $('#nView').hidden;
+      $('#nView').hidden = !show; body.hidden = show; $('#nView').innerHTML = noteView(body.value);
+      $('#nPreview').textContent = show ? 'Edit text' : 'Preview';
+    };
+    $('#nDelete').onclick = async () => {
+      if (!await dialog({ title: 'Delete this note?', ok: 'Delete', danger: true, body: `<p>“${esc(noteTitle(draft))}” will be deleted.</p>` })) return;
+      await flushNote();
+      const gone = Object.assign({}, draft);
+      try {
+        await DB.deleteNote(gone.id); draft = null; noteDirty = false; await changed(); location.hash = '#notes';
+        toast('Note deleted.', 'Undo', async () => { try { await DB.saveNote(gone, null); await changed(); render(); } catch (e) { showError(e); } });
+      } catch (e) { showError(e); }
+    };
+  }
 
-/* ---------- PIN screen lock ---------- */
-const hash = async s => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('mt:' + s)))].map(b => b.toString(16).padStart(2, '0')).join('');
-function lock() { $('#lock').hidden = false; document.querySelectorAll('header,nav,main,#status').forEach(e => e.style.visibility = 'hidden'); $('#lockpin').value = ''; $('#lockmsg').textContent = ''; }
-$('#lock form').onsubmit = async e => {
-  e.preventDefault();
-  if (await hash($('#lockpin').value) !== state.pin) { $('#lockmsg').textContent = 'Wrong PIN.'; return; }
-  $('#lock').hidden = true; document.querySelectorAll('header,nav,main,#status').forEach(el => el.style.visibility = '');
-};
-function setPin() {
-  if (!window.crypto || !crypto.subtle) { alert('PIN works only on the https web address.'); return; }
-  dialog('Set PIN', '<input type="password" name="a" inputmode="numeric" placeholder="New PIN (4 or more digits)"><br><br><input type="password" name="b" inputmode="numeric" placeholder="Repeat PIN"><p>Write it down. A forgotten PIN cannot be recovered inside the app.</p>', f => {
-    const a = f.get('a'); if (!/^\d{4,}$/.test(a)) return 'Use at least 4 digits.'; if (a !== f.get('b')) return 'PINs do not match.';
-    hash(a).then(h => { state.pin = h; save(); });
+  /* ---------- Settings, backup, lock ---------- */
+  function pinHash(pin, salt) { /* screen lock only – this is not encryption */
+    let h = 2166136261;
+    for (let r = 0; r < 2000; r++) for (const ch of salt + pin + r) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); }
+    return (h >>> 0).toString(16);
+  }
+  const checkPin = v => S.meta.lock && pinHash(v, S.meta.lock.salt) === S.meta.lock.hash;
+  function askPin(title) {
+    if (!S.meta.lock) return Promise.resolve(true);
+    return dialog({ title, ok: 'Confirm', body: '<label>Administrator PIN<input type="password" id="pin" inputmode="numeric" autocomplete="off"></label>', validate: d => { if (!checkPin($('#pin', d).value)) throw new Error('Wrong PIN.'); } });
+  }
+  function pageSettings() {
+    const c = S.meta.safetyCopy;
+    return `<div class="pagehead"><div><h1>Backup &amp; Settings</h1></div></div>
+    <div class="grid settings">
+    <section class="card"><h2>Backup</h2><p>One file with all stock entries, deleted records, quality names, starting stock and notes. Keep copies <b>off this device</b> as well (pen drive, email or cloud drive).</p>
+      <p class="muted">Last backup created: ${S.meta.lastBackup ? stamp(S.meta.lastBackup) : 'never'}</p><button class="btn" id="doBackup">Export backup file</button></section>
+    <section class="card"><h2>Restore</h2><p>Load a backup file. It <b>replaces</b> the data now on this device. You will be asked to confirm.</p>
+      <input type="file" id="restoreFile" accept=".json,application/json" hidden><button class="btn" id="doRestore">Import backup file…</button>
+      ${c ? `<p class="muted">A safety copy of the data as it was before the last restore (${stamp(c.at)}) is kept on this device.</p><button class="btn light" id="undoRestore">Go back to safety copy</button>` : ''}</section>
+    <section class="card"><h2>Storage on this device</h2><p>Records: ${S.entries.length} active, ${S.trash.length} deleted, ${S.notes.length} notes.</p><p id="storageInfo" class="muted">Checking…</p><p id="offlineInfo" class="muted"></p></section>
+    <section class="card"><h2>Administrator</h2>
+      <label class="switch"><input type="checkbox" id="allowNeg"${S.settings.allowNegative ? ' checked' : ''}> <span>Allow negative stock</span></label>
+      <p class="muted small-text">Off by default. Balances are checked at the end of each day.</p>
+      <div class="rowbtns"><button class="btn light" id="setPin">${S.meta.lock ? 'Change PIN' : 'Set administrator PIN'}</button>${S.meta.lock ? '<button class="btn light" id="removePin">Remove PIN</button>' : ''}</div>
+      <p class="muted small-text">The PIN protects sign-in after Logout and the negative-stock setting. It is a screen lock and does not encrypt data or backup files.</p></section>
+    </div>
+    <section class="card"><h2>Qualities</h2><p class="muted">Rename a quality or set the stock held before your first entry. “Bc” appears twice in your list; both are kept separately, tagged #12 and #25 by list position, until you rename them.</p>
+      <ul class="qlist">${S.qualities.map(q => `<li><span><b>${qHtml(q)}</b><small>Starting stock ${F(q.startQty)}</small></span><button class="btn small light" data-q="${q.id}">Edit</button></li>`).join('')}</ul></section>`;
+  }
+  function bindSettings() {
+    $('#doBackup').onclick = async () => {
+      try {
+        const text = await DB.makeBackup();
+        DB.parseBackup(text); // verify it can be read back
+        Exporter.download(new Blob([text], { type: 'application/json' }), `MT-STOCK_backup_${fileStamp()}.json`);
+        await DB.setMeta('lastBackup', Date.now()); await changed(); render();
+        toast('Backup file created. Check that it is in your Downloads folder.', null, null, 8000);
+      } catch (e) { alertBox('Backup failed', e.message || String(e)); }
+    };
+    const file = $('#restoreFile');
+    $('#doRestore').onclick = () => { file.value = ''; file.click(); };
+    file.onchange = async () => {
+      const f = file.files[0]; if (!f) return;
+      file.value = ''; // so the same file can be chosen again
+      try {
+        const b = DB.parseBackup(await f.text()), d = b.data;
+        if (!await askPin('Restore backup')) return;
+        const row = (l, a, n) => `<tr><th>${l}</th><td>${a}</td><td>${n}</td></tr>`;
+        const when = new Date(b.exportedAt);
+        const ok = await dialog({ title: 'Replace current data?', ok: 'Replace my data', danger: true, body: `<p>Backup made: ${isNaN(when) ? 'unknown' : stamp(when.getTime())}</p><table class="compare"><tr><th></th><th>On this device now</th><th>In backup</th></tr>${row('Stock entries', S.entries.length, d.entries.length)}${row('Deleted records', S.trash.length, d.trash.length)}${row('Notes', S.notes.length, d.notes.length)}</table><p>Data now on this device will be replaced. A safety copy is kept so you can go back.</p>` });
+        if (!ok) return;
+        await DB.restoreBackup(d); await changed(); render(); toast('Backup restored successfully.');
+      } catch (e) { if (e.userError) alertBox('Restore failed', e.message); else showError(e); }
+    };
+    if ($('#undoRestore')) $('#undoRestore').onclick = async () => {
+      if (!await askPin('Go back to safety copy')) return;
+      if (!await dialog({ title: 'Go back to the safety copy?', ok: 'Go back', danger: true, body: '<p>Current data will be replaced by the safety copy. The current data becomes the new safety copy.</p>' })) return;
+      try { await DB.undoRestore(); await changed(); render(); toast('Safety copy restored.'); } catch (e) { showError(e); }
+    };
+    $('#allowNeg').onchange = async e => {
+      const on = e.target.checked;
+      if (!await askPin('Change negative stock setting') || (on && !await dialog({ title: 'Allow negative stock?', ok: 'Allow', body: '<p>OUT entries larger than the available stock will be accepted.</p>' }))) { render(); return; }
+      try { await DB.setMeta('settings', Object.assign({}, S.settings, { allowNegative: on })); await changed(); render(); toast(on ? 'Negative stock allowed.' : 'Negative stock blocked.'); } catch (err) { showError(err); }
+    };
+    $('#setPin').onclick = async () => {
+      if (!await askPin('Enter your current PIN')) return;
+      const code = Array.from(crypto.getRandomValues(new Uint8Array(8)), n => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[n % 32]).join('');
+      const ok = await dialog({
+        title: 'Set administrator PIN', ok: 'Save PIN',
+        body: `<label>New PIN (4–8 digits)<input type="password" id="p1" inputmode="numeric" autocomplete="off"></label><label>Repeat PIN<input type="password" id="p2" inputmode="numeric" autocomplete="off"></label><p>Recovery code (write it down; needed if you forget the PIN):<br><b class="code">${code}</b></p>`,
+        validate: async d => {
+          const a = $('#p1', d).value;
+          if (!/^\d{4,8}$/.test(a)) throw new Error('Use 4 to 8 digits.');
+          if (a !== $('#p2', d).value) throw new Error('The PINs do not match.');
+          const salt = DB.uid();
+          await DB.setMeta('lock', { salt, hash: pinHash(a, salt), recovery: pinHash(code, salt) });
+        }
+      });
+      if (ok) { await changed(); render(); toast('PIN saved.'); }
+    };
+    if ($('#removePin')) $('#removePin').onclick = async () => { if (await askPin('Remove PIN')) { await DB.setMeta('lock', null); await changed(); render(); toast('PIN removed.'); } };
+    $$('[data-q]').forEach(b => b.onclick = () => editQuality(b.dataset.q));
+    (async () => {
+      let text = 'Data is saved in this browser on this device. Clearing browser or site data will erase it, so keep backups.';
+      try {
+        if (navigator.storage && navigator.storage.persisted) text += (await navigator.storage.persisted()) ? ' The browser has granted protected (persistent) storage.' : ' The browser has not granted protected storage, so it could remove data if the device runs very low on space.';
+        if (navigator.storage && navigator.storage.estimate) { const e = await navigator.storage.estimate(); text += ` Space used: ${(e.usage / 1048576).toFixed(1)} MB.`; }
+      } catch (_) {}
+      if ($('#storageInfo')) $('#storageInfo').textContent = text;
+      if ($('#offlineInfo')) $('#offlineInfo').textContent = location.protocol === 'file:' ? 'Running from a file on this device: no internet is needed. Keep opening the same file, in the same browser, from the same place.' : (navigator.serviceWorker && navigator.serviceWorker.controller) ? 'Offline ready: the app files are stored on this device.' : 'Offline files are not stored yet. Open the app once over HTTPS (or localhost) and reload.';
+    })();
+  }
+
+  function showLock() {
+    $('#app').hidden = true; $('#view').innerHTML = ''; $('#toast').hidden = true;
+    $$('dialog').forEach(d => d.remove());
+    const box = $('#lock'); box.hidden = false;
+    box.innerHTML = `<form class="card" autocomplete="off"><div class="avatar big-av">MT</div><h1>MT STOCK</h1><p>You are signed out.<br><b>Mohammed Taqi</b></p>${S.meta.lock ? '<label>PIN<input type="password" id="lockPin" inputmode="numeric"></label>' : ''}<p class="error" role="alert"></p><button class="btn big">Sign in</button>${S.meta.lock ? '<button type="button" class="linkbtn" id="forgot">Forgot PIN?</button>' : ''}</form>`;
+    const enter = async () => { await DB.setMeta('signedOut', false); await changed(); box.hidden = true; $('#app').hidden = false; render(); };
+    $('form', box).onsubmit = async e => {
+      e.preventDefault();
+      if (S.meta.lock && !checkPin($('#lockPin').value)) { $('.error', box).textContent = 'Wrong PIN.'; return; }
+      enter().catch(showError);
+    };
+    if ($('#forgot')) $('#forgot').onclick = async () => {
+      const ok = await dialog({ title: 'Recover access', ok: 'Remove PIN', body: '<label>Recovery code<input id="rc" autocomplete="off"></label>', validate: async d => { if (pinHash($('#rc', d).value.trim().toUpperCase(), S.meta.lock.salt) !== S.meta.lock.recovery) throw new Error('Wrong recovery code.'); await DB.setMeta('lock', null); } });
+      if (ok) enter().catch(showError);
+    };
+  }
+
+  /* ---------- router ---------- */
+  const PAGES = { home: [pageHome], stock: [pageStock, bindStock], add: [pageAdd, bindAdd], quality: [pageQuality, bindQuality], reports: [pageReports, bindReports], notes: [pageNotes, bindNotes], trash: [pageTrash, bindTrash], settings: [pageSettings, bindSettings] };
+  let navDepth = 0, lastQuality = null;
+  const goBack = fallback => { if (navDepth > 0) history.back(); else location.hash = fallback; };
+  function parseHash() {
+    const [path, query] = location.hash.slice(1).split('?'), [name, arg] = path.split('/');
+    return { name: PAGES[name] ? name : 'home', arg, params: new URLSearchParams(query || '') };
+  }
+  function render() {
+    if (!S || S.meta.signedOut) return;
+    const { name, arg, params } = parseHash();
+    if (name === 'quality' && arg !== lastQuality) { ui.qFrom = ui.qTo = ui.qSearch = ''; lastQuality = arg; }
+    const view = $('#view'), fresh = view.cloneNode(false);   // drops old listeners
+    view.replaceWith(fresh);
+    fresh.innerHTML = PAGES[name][0](params, arg);
+    fresh.className = name === 'stock' && !mq.matches ? 'wide' : '';
+    if (PAGES[name][1]) PAGES[name][1](params, arg);
+    const navName = name === 'quality' ? 'stock' : name;
+    $$('[data-nav]').forEach(a => a.classList.toggle('active', a.dataset.nav === navName));
+    $('#menu').hidden = true;
+    document.title = 'MT STOCK';
+  }
+
+  document.addEventListener('click', e => {
+    const ed = e.target.closest('[data-edit]'), del = e.target.closest('[data-del]');
+    if (ed) location.hash = '#add?id=' + ed.dataset.edit;
+    else if (del) setTimeout(() => removeEntry(del.dataset.del), 0);
+    if (!e.target.closest('#menu') && !e.target.closest('#avatar')) $('#menu').hidden = true;
+    if (e.target.closest('#menu a')) $('#menu').hidden = true;
+    if (e.target.closest('a[href^="#"]')) $$('dialog').forEach(d => d.remove());
   });
-}
 
-/* ---------- actions & routing ---------- */
-const XL = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-const actions = {
-  add: addDate, opening: openingStock,
-  totals: () => { refresh(); $('#totals').scrollIntoView({ behavior: 'smooth' }); const w = $('#grid .wrap'); w.scrollTop = w.scrollHeight; },
-  xlsx: () => deliver(Exporter.xlsx(current()), currentName + '.xlsx', XL),
-  pdf: () => deliver(Exporter.pdf(current()), currentName + '.pdf', 'application/pdf'),
-  stx: () => deliver(Exporter.xlsx(annual.statement()), `statement-${ui.year}.xlsx`, XL),
-  stp: () => deliver(Exporter.pdf(annual.statement()), `statement-${ui.year}.pdf`, 'application/pdf'),
-  notelist: () => { ui.noteOpen = false; notes(); },
-  qclear: () => { ui.qfrom = ui.qto = ui.qfind = ''; qualityPage(location.hash.split('/')[1]); },
-  clear: () => { ui.hq = ui.hfrom = ui.hto = ''; historyPage(); },
-  newnote: () => { const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7); state.notes.push({ id, title: 'New note', html: '<p><br></p>', modified: Date.now() }); ui.note = id; ui.noteOpen = true; ui.nfind = ''; save(); notes(); $('#ntitle').select(); },
-  delnote: () => { const n = state.notes.find(x => x.id === ui.note); if (n && confirm(`Delete note "${n.title}" permanently?`)) { state.notes = state.notes.filter(x => x !== n); ui.noteOpen = false; save(); notes(); } },
-  backup: async () => {
-    const copy = { ...state, pin: '', lastBackup: new Date().toISOString() };
-    if (await deliver(new TextEncoder().encode(JSON.stringify(copy)), `mt-stock-backup-${today()}.json`, 'application/json')) { state.lastBackup = copy.lastBackup; save(); backup(); }
-  },
-  pin: setPin,
-  logout: () => { if (!state.pin) { alert('Set a PIN first, then Log out will lock the app.'); setPin(); } else lock(); }
-};
-document.addEventListener('click', e => {
-  if (e.target.id === 'avatar') { $('#menu').hidden = !$('#menu').hidden; return; }
-  $('#menu').hidden = true;
-  const b = e.target.closest('button'); if (!b) return;
-  if (b.dataset.act) actions[b.dataset.act]();
-  if (b.dataset.view) { ui.stockView = b.dataset.view; try { localStorage.setItem('mt-view', ui.stockView); } catch (err) { } register(); }
-  if (b.dataset.note) { ui.note = b.dataset.note; ui.noteOpen = true; notes(); }
-  if (b.dataset.rm) {
-    const d = b.dataset.rm, q = b.dataset.rmq, label = Q.find(x => x.id === q).label;
-    if (confirm(`Delete the ${label} entry for ${dmy(d)}? Later balances will be recalculated. Other qualities are not affected.`)) { deleteEntry(state, d, q); save(); qualityPage(q); }
+  async function start() {
+    $$('[data-icon]').forEach(el => el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon)));
+    try { await DB.open(); await reload(); }
+    catch (e) {
+      $('#view').innerHTML = `<div class="notice bad"><h2>Storage is not available</h2><p>${esc(e && e.message || e)}</p><p>MT STOCK cannot save data here. Do not use private/incognito mode, check that site storage is allowed and the device has free space, then reload. No data has been erased.</p></div>`;
+      return;
+    }
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    $('#avatar').onclick = () => { $('#menu').hidden = !$('#menu').hidden; };
+    $('#logout').onclick = async () => { $('#menu').hidden = true; await flushNote(); try { await DB.setMeta('signedOut', true); await changed(); showLock(); } catch (e) { showError(e); } };
+    window.addEventListener('hashchange', async e => {
+      navDepth++;
+      await flushNote(); $$('dialog').forEach(d => d.remove());
+      render(); window.scrollTo(0, 0);
+    });
+    mq.addEventListener('change', () => { if (['stock'].includes(parseHash().name)) render(); });
+    if (channel) channel.onmessage = async () => {
+      try {
+        const wasOut = S.meta.signedOut; await reload();
+        if (S.meta.signedOut) return showLock();
+        if (wasOut) { $('#lock').hidden = true; $('#app').hidden = false; return render(); }
+        const n = parseHash().name;
+        if (n === 'add') { updatePreview(); if ($('#entryList')) $('#entryList').innerHTML = entryListHtml(); }
+        else if (n === 'notes') { if (!noteDirty) render(); }
+        else render();
+      } catch (e) { showError(e); }
+    };
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushNote(); else if (parseHash().name === 'home') render(); });
+    window.addEventListener('pagehide', flushNote);
+    window.addEventListener('beforeunload', e => { if (noteDirty) { flushNote(); e.preventDefault(); e.returnValue = ''; } });
+    if (S.meta.signedOut) showLock(); else render();
+    if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol) && !window.MT_STANDALONE) {
+      navigator.serviceWorker.register('sw.js').then(reg => {
+        const offer = w => toast('An app update is ready. Your data is kept.', 'Update now', async () => { await flushNote(); navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true }); w.postMessage('activate'); }, 60000);
+        if (reg.waiting && navigator.serviceWorker.controller) offer(reg.waiting);
+        reg.addEventListener('updatefound', () => { const w = reg.installing; w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) offer(w); }); });
+      }).catch(() => toast('Offline caching could not be set up. The app still saves data locally.', null, null, 8000));
+    }
   }
-  if (b.dataset.del) {
-    const d = b.dataset.del;
-    if (prompt(`Delete all entries for ${dmy(d)}? Later balances will change. Type DELETE to confirm.`) === 'DELETE') { delete state.entries[d]; save(); grid(); }
-  }
-});
-const pages = { home, register, entry: entryPage, q: qualityPage, reports, daily, monthly, annual, history: historyPage, notes, backup };
-const section = { home: 'home', register: 'register', q: 'register', entry: 'entry', reports: 'reports', daily: 'reports', monthly: 'reports', annual: 'reports', history: 'reports', notes: 'notes' };
-let lastQ = '';
-function route() {
-  let [k, a, d] = location.hash.slice(1).split('/');
-  if (k === 'dashboard') k = 'home';
-  if (!pages[k]) k = 'home';
-  if (k === 'q' && a !== lastQ) { lastQ = a; ui.qfrom = ui.qto = ui.qfind = ''; }
-  if (k === 'notes') ui.noteOpen = false;
-  document.querySelectorAll('nav a').forEach(el => { const on = el.hash === '#' + section[k]; el.classList.toggle('on', on); if (on) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current'); });
-  status(''); pages[k](a, d); window.scrollTo(0, 0);
-}
-wide.addEventListener('change', () => { if (location.hash === '#register') route(); });
-openDb().then(() => {
-  window.addEventListener('hashchange', route); route();
-  if (state.pin) lock();
-  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => status('Offline mode could not be enabled.'));
-}).catch(e => status('Could not open the database: ' + (e && e.message) + '. Do not use Private Browsing.'));
+  start();
 })();
