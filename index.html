@@ -3,19 +3,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="MT Stock">
+<meta name="apple-mobile-web-app-title" content="MT STOCK">
 <meta name="theme-color" content="#14213d">
-<title>Mohammed Taqi Stock Management System</title>
+<title>MT STOCK</title>
 <link rel="manifest" href="manifest.json"><link rel="apple-touch-icon" href="icon-180.png">
 <link rel="stylesheet" href="style.css">
 </head><body>
 <header>
-  <div class="brand">Mohammed Taqi <span>Stock Management System</span></div>
+  <a class="brand" href="#home"><i>MT</i><span><b>MT STOCK</b><small>Mohammed Taqi</small></span></a>
   <button id="avatar" aria-label="Profile menu">MT</button>
-  <div id="menu" hidden><strong>Mohammed Taqi</strong><button data-act="pin">Set or change PIN</button><button data-act="logout">Log out</button></div>
+  <div id="menu" hidden><strong>Mohammed Taqi</strong><a href="#history">Search &amp; History</a><a href="#backup">Backup &amp; Restore</a><button data-act="pin">Set or change PIN</button><button data-act="logout">Log out</button></div>
 </header>
-<nav>
-  <a href="#register">▦ Register</a><a href="#dashboard">◫ Dashboard</a><a href="#daily">◷ Daily</a><a href="#monthly">▤ Monthly</a><a href="#annual">▣ Annual</a><a href="#history">⌕ History</a><a href="#notes">✎ My Notes</a><a href="#backup">⛁ Backup</a>
+<nav aria-label="Main">
+  <a href="#home"><i>⌂</i>Home</a><a href="#register"><i>▦</i>Stock</a><a href="#entry" class="add"><i>＋</i>Add Entry</a><a href="#reports"><i>▤</i>Reports</a><a href="#notes"><i>✎</i>Notes</a>
 </nav>
 <div id="status" role="status"></div>
 <main id="view"></main>

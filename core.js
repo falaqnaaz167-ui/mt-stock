@@ -72,12 +72,34 @@
     for (const [k, v] of Object.entries(d.opening)) if (!ids.has(k) || !qty(v)) throw new Error('Invalid opening stock in backup.');
     for (const [date, day] of Object.entries(d.entries)) {
       if (!isDate(date) || !obj(day)) throw new Error('Invalid date in backup.');
-      for (const [k, v] of Object.entries(day)) if (!ids.has(k) || !obj(v) || !qty(v.i) || !qty(v.o)) throw new Error('Invalid quantity on ' + date);
+      for (const [k, v] of Object.entries(day)) if (!ids.has(k) || !obj(v) || !qty(v.i) || !qty(v.o) || (v.r !== undefined && typeof v.r !== 'string')) throw new Error('Invalid quantity on ' + date);
     }
     for (const n of d.notes) if (!obj(n) || typeof n.id !== 'string' || typeof n.title !== 'string' || typeof n.html !== 'string' || !Number.isFinite(n.modified)) throw new Error('Invalid note in backup.');
     return { version: 1, opening: d.opening, entries: d.entries, notes: d.notes, pin: typeof d.pin === 'string' ? d.pin : '', lastBackup: typeof d.lastBackup === 'string' ? d.lastBackup : '' };
   }
 
-  const api = { QUALITIES, parseQty, num, fmt, isDate, ledger, summary, emptyState, checkBackup };
+  /* One entry = one quality on one date. mode: 'add' (add to what is there) or 'replace'. from = original date when editing. */
+  function saveEntry(state, { date, q, i, o, r, mode, from }) {
+    if (!isDate(date)) throw new Error('Choose a valid date.');
+    if (!QUALITIES.some(x => x.id === q)) throw new Error('Select a quality.');
+    if (i === null || o === null) throw new Error('Enter positive numbers with up to 3 decimals.');
+    const old = state.entries[date] && state.entries[date][q];
+    if (from && from !== date && hasData(old)) throw new Error('This quality already has an entry on the new date. Edit that entry instead.');
+    const adding = mode === 'add' && old;
+    const cell = { i: (adding ? old.i || 0 : 0) + i, o: (adding ? old.o || 0 : 0) + o };
+    const note = (adding ? [old.r, r] : [r]).map(v => (v || '').trim()).filter(Boolean).join('; ');
+    if (note) cell.r = note;
+    if (cell.i > MAX || cell.o > MAX) throw new Error('The number is too large.');
+    if (from && from !== date) deleteEntry(state, from, q);
+    (state.entries[date] || (state.entries[date] = {}))[q] = cell;
+  }
+  const hasData = c => !!(c && (c.i || c.o || c.r));
+  function deleteEntry(state, date, q) {
+    const day = state.entries[date]; if (!day) return;
+    delete day[q];
+    if (!Object.keys(day).length) delete state.entries[date];
+  }
+
+  const api = { saveEntry, deleteEntry, hasData, QUALITIES, parseQty, num, fmt, isDate, ledger, summary, emptyState, checkBackup };
   if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
 })(this);
