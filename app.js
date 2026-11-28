@@ -7,7 +7,9 @@ const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.g
 const dmy = d => d.split('-').reverse().join('/');
 const monthEnd = m => `${m}-${pad(new Date(+m.slice(0, 4), +m.slice(5, 7), 0).getDate())}`;
 let state, db;
-const ui = { regMonth: today().slice(0, 7), regAll: false, regFind: '', day: today(), month: today().slice(0, 7), year: +today().slice(0, 4), hq: '', hfrom: '', hto: '', note: null, noteOpen: false, nfind: '', sfind: '', ssel: '', entryDate: today(), entryQ: '', flash: '', qfrom: '', qto: '', qfind: '' };
+const ui = { regMonth: today().slice(0, 7), regAll: false, regFind: '', day: today(), month: today().slice(0, 7), year: +today().slice(0, 4), hq: '', hfrom: '', hto: '', note: null, noteOpen: false, nfind: '', sfind: '', ssel: '', entryDate: today(), entryQ: '', flash: '', qfrom: '', qto: '', qfind: '', stockView: 'table' };
+try { if (localStorage.getItem('mt-view') === 'cards') ui.stockView = 'cards'; } catch (e) { }
+const viewSwitch = on => wide.matches ? '' : `<div class="tabs">${[['table', 'Master Table'], ['cards', 'Quality Cards']].map(([k, t]) => `<button data-view="${k}" class="${k === on ? 'on' : ''}" aria-pressed="${k === on}">${t}</button>`).join('')}</div>`;
 const wide = window.matchMedia('(min-width: 1000px)');
 const remarkOf = (d, q) => ((state.entries[d] || {})[q] || {}).r || '';
 
@@ -88,12 +90,13 @@ function tableHtml(r) {
 const range = () => ui.regAll ? ['', ''] : [ui.regMonth + '-01', monthEnd(ui.regMonth)];
 const shownQ = () => { const f = ui.regFind.trim().toLowerCase(); return f ? Q.filter(q => q.label.toLowerCase().includes(f)) : Q; };
 function register() {
-  if (!wide.matches) return stockCards();
-  view.innerHTML = `<h1>Stock Register</h1>
-  <div class="bar"><button class="primary" data-act="add">+ ADD NEW DATE</button><button class="primary" data-act="totals">CALCULATE ALL TOTALS</button>
-  <label>Month <input type="month" id="rm" value="${ui.regMonth}"></label><label><input type="checkbox" id="ra" ${ui.regAll ? 'checked' : ''}> All history</label>
-  <input id="rf" placeholder="Search quality" value="${esc(ui.regFind)}"><button data-act="opening">Opening stock</button>${exportBar()}</div>
-  <div id="grid"></div><div id="totals" class="cards" style="margin-top:12px"></div>`;
+  if (!wide.matches && ui.stockView === 'cards') return stockCards();
+  const main = '<button class="primary" data-act="add">+ ADD NEW DATE</button><button class="primary" data-act="totals">CALCULATE ALL TOTALS</button>';
+  const tools = `<label>Month <input type="month" id="rm" value="${ui.regMonth}"></label><label><input type="checkbox" id="ra" ${ui.regAll ? 'checked' : ''}> All history</label>
+  <input id="rf" placeholder="Search quality" value="${esc(ui.regFind)}"><button data-act="opening">Opening stock</button>${exportBar()}`;
+  view.innerHTML = `<h1>Stock Register</h1>${viewSwitch('table')}` + (wide.matches
+    ? `<div class="bar">${main}${tools}</div><div id="grid"></div>`
+    : `<div class="two mainbtns">${main}</div><div id="grid"></div><details><summary>Month, search, opening stock and export</summary><div class="bar">${tools}</div></details>`) + '<div id="totals" class="cards" style="margin-top:12px"></div>';
   $('#rm').onchange = e => { if (e.target.value) { ui.regMonth = e.target.value; ui.regAll = false; register(); } };
   $('#ra').onchange = e => { ui.regAll = e.target.checked; register(); };
   $('#rf').oninput = e => { ui.regFind = e.target.value; grid(); };
@@ -105,10 +108,10 @@ function grid() {
   const [from, to] = range(), qs = shownQ();
   const rows = ledger(state).filter(r => (!from || r.date >= from) && (!to || r.date <= to));
   const inp = (d, q, k, v) => `<td class="e"><input inputmode="decimal" autocomplete="off" aria-label="${esc(q.label)} ${k === 'i' ? 'IN' : 'OUT'} ${dmy(d)}" data-d="${d}" data-q="${q.id}" data-k="${k}" title="${esc(remarkOf(d, q.id))}" value="${v ? num(v) : ''}"></td>`;
-  $('#grid').innerHTML = `<div class="wrap"><table id="master"><thead><tr><th rowspan="2">Date</th>${qs.map(q => `<th colspan="3" class="g">${q.label}</th>`).join('')}<th colspan="3">GRAND TOTAL (all 28)</th></tr>
+  $('#grid').innerHTML = `<div class="wrap"><table id="master"><thead><tr><th rowspan="2">Date</th>${qs.map(q => `<th colspan="3" class="g"><span class="qn">${q.label}</span></th>`).join('')}<th colspan="3">GRAND TOTAL (all 28)</th></tr>
   <tr>${qs.map(() => '<th>IN</th><th>OUT</th><th class="g">BALANCE</th>').join('')}<th>IN</th><th>OUT</th><th>BALANCE</th></tr></thead><tbody>
   <tr class="opening"><td>Opening</td>${qs.map(q => `<td></td><td></td><td class="g" id="op-${q.id}"></td>`).join('')}<td></td><td></td><td id="op-all"></td></tr>
-  ${rows.map(r => `<tr><td><input type="date" value="${r.date}" data-date="${r.date}" aria-label="Entry date"><button class="danger" data-del="${r.date}" aria-label="Delete ${dmy(r.date)}">✕</button></td>${qs.map(q => inp(r.date, q, 'i', r.cells[q.id].i) + inp(r.date, q, 'o', r.cells[q.id].o) + `<td class="bal g" id="b-${r.date}-${q.id}"></td>`).join('')}<td id="ai-${r.date}"></td><td id="ao-${r.date}"></td><td class="bal" id="ab-${r.date}"></td></tr>`).join('')}
+  ${rows.map(r => `<tr><td>${wide.matches ? `<input type="date" value="${r.date}" data-date="${r.date}" aria-label="Entry date">` : `<span class="d">${dmy(r.date).slice(0, 6) + r.date.slice(2, 4)}</span>`}<button class="danger" data-del="${r.date}" aria-label="Delete ${dmy(r.date)}">✕</button></td>${qs.map(q => inp(r.date, q, 'i', r.cells[q.id].i) + inp(r.date, q, 'o', r.cells[q.id].o) + `<td class="bal g" id="b-${r.date}-${q.id}"></td>`).join('')}<td id="ai-${r.date}"></td><td id="ao-${r.date}"></td><td class="bal" id="ab-${r.date}"></td></tr>`).join('')}
   </tbody><tfoot><tr><td>TOTAL</td>${qs.map(q => `<td id="ti-${q.id}"></td><td id="to-${q.id}"></td><td class="g" id="tb-${q.id}"></td>`).join('')}<td id="ti-all"></td><td id="to-all"></td><td id="tb-all"></td></tr></tfoot></table></div>
   ${rows.length ? '' : '<p>No dates in this period. Press ADD NEW DATE to start.</p>'}`;
   refresh();
@@ -198,7 +201,7 @@ function movements(qid) {
   return ledger(state).filter(r => hasData((state.entries[r.date] || {})[qid])).map(r => ({ date: r.date, ...r.cells[qid], r: remarkOf(r.date, qid) }));
 }
 function stockCards() {
-  view.innerHTML = `<h1>Stock Register</h1><div class="finder"><input id="sfind" type="search" placeholder="Search quality" value="${esc(ui.sfind)}" aria-label="Search quality"><select id="ssel" aria-label="Quality selector"><option value="">All 28 qualities</option>${Q.map(q => `<option value="${q.id}" ${ui.ssel === q.id ? 'selected' : ''}>${q.label}</option>`).join('')}</select></div><div id="qcards" class="qcards"></div>
+  view.innerHTML = `<h1>Stock Register</h1>${viewSwitch('cards')}<div class="finder"><input id="sfind" type="search" placeholder="Search quality" value="${esc(ui.sfind)}" aria-label="Search quality"><select id="ssel" aria-label="Quality selector"><option value="">All 28 qualities</option>${Q.map(q => `<option value="${q.id}" ${ui.ssel === q.id ? 'selected' : ''}>${q.label}</option>`).join('')}</select></div><div id="qcards" class="qcards"></div>
   <details><summary>More: opening stock and full register export</summary><div class="bar"><button data-act="opening">Opening stock</button><button data-act="xlsx">Export Excel</button><button data-act="pdf">Export PDF</button></div></details>`;
   const draw = () => {
     const all = summary(state, '', '').per, f = ui.sfind.trim().toLowerCase();
@@ -428,6 +431,7 @@ document.addEventListener('click', e => {
   $('#menu').hidden = true;
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.act) actions[b.dataset.act]();
+  if (b.dataset.view) { ui.stockView = b.dataset.view; try { localStorage.setItem('mt-view', ui.stockView); } catch (err) { } register(); }
   if (b.dataset.note) { ui.note = b.dataset.note; ui.noteOpen = true; notes(); }
   if (b.dataset.rm) {
     const d = b.dataset.rm, q = b.dataset.rmq, label = Q.find(x => x.id === q).label;

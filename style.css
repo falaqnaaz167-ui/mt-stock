@@ -91,3 +91,20 @@ dialog input{max-width:100%}
 .card b.long{font-size:clamp(14px,4.1vw,22px)}
 #master input{width:118px}
 @media(max-width:700px){#master input{width:110px}}
+
+.tabs button{flex:1;max-width:220px}.tabs button.on{background:var(--navy);color:#fff}
+@media(max-width:999px){
+ #master{font-size:13px}#master th,#master td{padding:4px 5px}#master td.e{padding:0}
+ #master th:first-child,#master td:first-child{width:76px;min-width:76px;padding:4px;text-align:center;box-shadow:2px 0 4px #14213d1a}
+ #master thead tr:nth-child(2) th:first-child{width:auto;min-width:0;box-shadow:none;text-align:right}
+ #master .d{display:block;font-weight:bold}#master td:first-child button{min-height:30px;padding:0 12px}
+ #master input{width:68px;min-width:68px;min-height:52px;font-size:16px;padding:4px;field-sizing:content}
+ #master thead th[colspan]{text-align:left}#master thead th[colspan]::first-line{font-size:15px}
+}
+
+.qn{position:sticky;left:86px;display:inline-block}
+@media(max-width:999px){
+ .mainbtns{margin-bottom:10px}.mainbtns button{font-size:13px;padding:6px}
+ #grid .wrap{max-height:max(320px,calc(100dvh - 350px))}
+ #master thead th[colspan] .qn{font-size:15px}
+}
